@@ -7,3 +7,7 @@ coverage/
 
 /START-HERE.md
 /.env.example
+/docs/DEPLOYMENT.md
+/docs/REQUIREMENTS.md
+/docs/SECURITY.md
+/docs/VALIDATION.md
