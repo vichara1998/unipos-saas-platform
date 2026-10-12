@@ -1,0 +1,616 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { PGlite } from "@electric-sql/pglite";
+import request from "supertest";
+import { readFile } from "node:fs/promises";
+import { randomUUID, randomBytes } from "node:crypto";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import Stripe from "stripe";
+import { createApp } from "../src/app.js";
+import { embeddedPool } from "../src/embedded.js";
+let pg, db, app, owner, other, administrator;
+const id1 = randomUUID(),
+  id2 = randomUUID(),
+  adminId = randomUUID(),
+  password = "Secure-passphrase-2026",
+  origin = "http://localhost:5173";
+function mutation(agent, path, body, method = "post") {
+  return agent[method](path).set("Origin", origin).send(body);
+}
+
+before(async () => {
+  process.env.JWT_SECRET = randomBytes(48).toString("hex");
+  process.env.ADMIN_JWT_SECRET = randomBytes(48).toString("hex");
+  process.env.STRIPE_WEBHOOK_SECRET = "whsec_testing";
+  process.env.APP_URL = origin;
+  process.env.ADMIN_EMAIL = "admin@test.example";
+  process.env.NODE_ENV = "test";
+  pg = new PGlite();
+  db = embeddedPool(pg);
+  await pg.exec(
+    await readFile(new URL("../schema.sql", import.meta.url), "utf8"),
+  );
+  const ph = await bcrypt.hash(password, 12);
+  for (const [id, email] of [
+    [id1, "owner@one.example"],
+    [id2, "owner@two.example"],
+  ])
+    await db.query(
+      "INSERT INTO users(id,email,password_hash,business_name,currency,status,license_expiry) VALUES($1,$2,$3,'Test store','LKR','active',$4)",
+      [id, email, ph, new Date(Date.now() + 365 * 86400000)],
+    );
+  await db.query(
+    "INSERT INTO admin_users(id,email,password_hash) VALUES($1,$2,$3)",
+    [adminId, "admin@test.example", ph],
+  );
+  app = createApp(db, { stripe: new Stripe("sk_test_not_real") });
+  owner = request.agent(app);
+  other = request.agent(app);
+  administrator = request.agent(app);
+  assert.equal(
+    (
+      await mutation(owner, "/api/auth/login", {
+        email: "owner@one.example",
+        password,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await mutation(other, "/api/auth/login", {
+        email: "owner@two.example",
+        password,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await mutation(administrator, "/api/admin/login", {
+        email: "admin@test.example",
+        password,
+      })
+    ).status,
+    200,
+  );
+});
+after(async () => {
+  await pg.close();
+});
+test("Anonymous users cannot access POS or admin; business token cannot enter admin", async () => {
+  assert.equal((await request(app).get("/api/products")).status, 401);
+  assert.equal((await request(app).get("/api/admin/businesses")).status, 401);
+  assert.equal((await owner.get("/api/admin/businesses")).status, 401);
+  assert.equal((await administrator.get("/api/products")).status, 401);
+});
+test("Origin check rejects cross-site state changes", async () => {
+  assert.equal(
+    (
+      await owner
+        .post("/api/products")
+        .set("Origin", "https://evil.example")
+        .send({})
+    ).status,
+    403,
+  );
+});
+test("Product ownership and parameterized SQL resist tenant escape and injection", async () => {
+  const p = await mutation(owner, "/api/products", {
+    name: "Tea'); DROP TABLE users; --",
+    category: "Pantry",
+    price: 10000,
+    stock: 10,
+    enabled: true,
+  });
+  assert.equal(p.status, 201);
+  assert.equal((await other.get("/api/products")).body.length, 0);
+  assert.equal(
+    (
+      await mutation(
+        other,
+        "/api/products/" + p.body.id,
+        { name: "Stolen", category: "Other", price: 1, stock: 10 },
+        "put",
+      )
+    ).status,
+    404,
+  );
+  assert.equal((await owner.get("/api/products")).body[0].name, p.body.name);
+  assert.equal((await db.query("SELECT count(*) FROM users")).rows[0].count, 2);
+});
+test("Server ignores forged totals, applies promotions and prevents duplicate stock deduction", async () => {
+  const p = (
+    await mutation(owner, "/api/products", {
+      name: "Coffee",
+      category: "Pantry",
+      price: 1000,
+      stock: 3,
+    })
+  ).body;
+  const promo = (
+    await mutation(owner, "/api/promotions", {
+      name: "10 off",
+      type: "percent",
+      value: 10,
+    })
+  ).body;
+  const client_id = randomUUID(),
+    body = {
+      client_id,
+      items: [{ id: p.id, quantity: 2, price: 1 }],
+      promo_id: promo.id,
+      payment_method: "cash",
+      cash_received: 2000,
+      total: 1,
+    };
+  const r = await mutation(owner, "/api/orders", body);
+  assert.equal(r.status, 201);
+  assert.equal(r.body.total, 1800);
+  const duplicate = await mutation(owner, "/api/orders", body);
+  assert.equal(duplicate.body.id, r.body.id);
+  assert.equal(
+    (await db.query("SELECT stock FROM products WHERE id=$1", [p.id])).rows[0]
+      .stock,
+    1,
+  );
+  assert.equal(
+    (await mutation(owner, "/api/orders", { ...body, client_id: randomUUID() }))
+      .status,
+    409,
+  );
+  assert.equal((await other.get("/api/orders")).body.length, 0);
+  assert.equal(
+    (await mutation(other, "/api/orders", { ...body, client_id: randomUUID() }))
+      .status,
+    400,
+  );
+  assert.equal(
+    (
+      await mutation(other, "/api/orders/" + r.body.id + "/receipt", {
+        email: "customer@example.com",
+      })
+    ).status,
+    404,
+  );
+});
+test("Orders reject insufficient cash and duplicate items without modifying stock", async () => {
+  const p = (
+    await mutation(owner, "/api/products", {
+      name: "Cake",
+      category: "Bakery",
+      price: 500,
+      stock: 8,
+    })
+  ).body;
+  const b = {
+    client_id: randomUUID(),
+    items: [{ id: p.id, quantity: 1 }],
+    payment_method: "cash",
+    cash_received: 499,
+  };
+  assert.equal((await mutation(owner, "/api/orders", b)).status, 400);
+  assert.equal(
+    (
+      await mutation(owner, "/api/orders", {
+        ...b,
+        cash_received: 1000,
+        items: [...b.items, ...b.items],
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await db.query("SELECT stock FROM products WHERE id=$1", [p.id])).rows[0]
+      .stock,
+    8,
+  );
+});
+test("Expiry blocks existing sessions across devices but permits license renewal", async () => {
+  await db.query("UPDATE users SET license_expiry=$1 WHERE id=$2", [
+    new Date(Date.now() - 1000),
+    id2,
+  ]);
+  assert.equal((await other.get("/api/products")).status, 402);
+  assert.equal((await other.get("/api/orders")).status, 402);
+  assert.equal((await other.get("/api/account")).status, 200);
+  await db.query("UPDATE users SET license_expiry=$1 WHERE id=$2", [
+    new Date(Date.now() + 86400000),
+    id2,
+  ]);
+});
+test("Admin approval creates hashed single-use activation link; password change revokes sessions", async () => {
+  const r = await mutation(request(app), "/api/auth/register", {
+    email: "new@shop.example",
+    business_name: "New store",
+    currency: "USD",
+    terms: true,
+  });
+  assert.equal(r.status, 202);
+  const u = (
+    await db.query("SELECT * FROM users WHERE email=$1", ["new@shop.example"])
+  ).rows[0];
+  assert.equal(
+    (
+      await mutation(request(app), "/api/auth/login", {
+        email: u.email,
+        password,
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await mutation(
+        administrator,
+        "/api/admin/businesses/" + u.id + "/action",
+        { action: "approve" },
+      )
+    ).status,
+    200,
+  );
+  const m = (
+    await db.query("SELECT * FROM mail_outbox WHERE recipient=$1", [u.email])
+  ).rows[0];
+  const token = m.html.match(/#([a-f0-9]{64})/)[1];
+  const stored = (
+    await db.query("SELECT hash FROM tokens WHERE user_id=$1", [u.id])
+  ).rows[0].hash;
+  assert.notEqual(token, stored);
+  const b = { token, purpose: "activate", password };
+  assert.equal(
+    (await mutation(request(app), "/api/auth/password", b)).status,
+    200,
+  );
+  assert.equal(
+    (await mutation(request(app), "/api/auth/password", b)).status,
+    400,
+  );
+  const hash = (
+    await db.query("SELECT password_hash FROM users WHERE id=$1", [u.id])
+  ).rows[0].password_hash;
+  assert.equal(hash.slice(4, 6), "12");
+  const agent = request.agent(app),
+    login = await mutation(agent, "/api/auth/login", {
+      email: u.email,
+      password,
+    });
+  assert.equal(login.status, 200);
+  assert.equal((await agent.get("/api/products")).status, 402);
+  const cookie = login.headers["set-cookie"][0];
+  assert.match(cookie, /HttpOnly/);
+  assert.match(cookie, /SameSite=Strict/);
+  const claims = jwt.decode(
+    decodeURIComponent(cookie.split(";")[0].split("=")[1]),
+  );
+  assert.equal(claims.exp - claims.iat, 365 * 86400);
+});
+test("Webhook requires signature, deduplicates licenses and does not activate rejected accounts", async () => {
+  assert.equal(
+    (await request(app).post("/api/stripe/webhook").send("{}")).status,
+    400,
+  );
+  const pending = (
+    await db.query("SELECT * FROM users WHERE email='new@shop.example'")
+  ).rows[0];
+  await db.query("UPDATE users SET status='rejected' WHERE id=$1", [
+    pending.id,
+  ]);
+  const stripe = new Stripe("sk_test_not_real");
+  const event = {
+    id: "evt_test1",
+    type: "checkout.session.completed",
+    data: {
+      object: {
+        id: "cs_test1",
+        payment_status: "paid",
+        amount_total: 19900,
+        currency: "usd",
+        metadata: { kind: "license", module: "base", user_id: pending.id },
+      },
+    },
+  };
+  async function send(e) {
+    const payload = JSON.stringify(e);
+    const sig = stripe.webhooks.generateTestHeaderString({
+      payload,
+      secret: process.env.STRIPE_WEBHOOK_SECRET,
+    });
+    return request(app)
+      .post("/api/stripe/webhook")
+      .set("Content-Type", "application/json")
+      .set("stripe-signature", sig)
+      .send(payload);
+  }
+  assert.equal((await send(event)).status, 200);
+  assert.equal((await send(event)).status, 200);
+  const u = (await db.query("SELECT * FROM users WHERE id=$1", [pending.id]))
+    .rows[0];
+  assert.equal(u.status, "rejected");
+  assert.ok(
+    Math.abs(new Date(u.license_expiry) - Date.now() - 365 * 86400000) < 3000,
+  );
+  assert.equal(
+    (
+      await db.query("SELECT * FROM license_payments WHERE user_id=$1", [
+        pending.id,
+      ])
+    ).rows.length,
+    1,
+  );
+});
+test("Revocation terminates active tenant sessions and records administrator action", async () => {
+  assert.equal(
+    (
+      await mutation(
+        administrator,
+        "/api/admin/businesses/" + id2 + "/action",
+        { action: "revoke" },
+      )
+    ).status,
+    200,
+  );
+  assert.equal((await other.get("/api/products")).status, 401);
+  assert.equal(
+    (
+      await db.query(
+        "SELECT * FROM audit_log WHERE target_id=$1 AND action='revoke'",
+        [id2],
+      )
+    ).rows.length,
+    1,
+  );
+});
+test("Percent discounts and integer money are validated", async () => {
+  assert.equal(
+    (
+      await mutation(owner, "/api/promotions", {
+        name: "Invalid",
+        type: "percent",
+        value: 101,
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await mutation(owner, "/api/products", {
+        name: "Invalid",
+        category: "Other",
+        price: 10.5,
+        stock: null,
+      })
+    ).status,
+    400,
+  );
+});
+test("Logout revokes a captured session cookie", async () => {
+  const agent = request.agent(app);
+  const login = await mutation(agent, "/api/auth/login", {
+    email: "owner@one.example",
+    password,
+  });
+  const cookie = login.headers["set-cookie"][0].split(";")[0];
+  assert.equal((await mutation(agent, "/api/auth/logout", {})).status, 200);
+  assert.equal(
+    (await request(app).get("/api/products").set("Cookie", cookie)).status,
+    401,
+  );
+});
+test("Password reset is one-use and revokes every existing device session", async () => {
+  const agent = request.agent(app);
+  assert.equal(
+    (
+      await mutation(agent, "/api/auth/login", {
+        email: "owner@one.example",
+        password,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await mutation(request(app), "/api/auth/forgot", {
+        email: "owner@one.example",
+      })
+    ).status,
+    200,
+  );
+  const m = (
+    await db.query(
+      "SELECT * FROM mail_outbox WHERE recipient='owner@one.example' AND subject='Reset your UniPOS password' ORDER BY created_at DESC",
+    )
+  ).rows[0];
+  const token = m.html.match(/#([a-f0-9]{64})/)[1];
+  const b = { token, purpose: "reset", password: "Different-passphrase-2026" };
+  assert.equal(
+    (await mutation(request(app), "/api/auth/password", b)).status,
+    200,
+  );
+  assert.equal((await agent.get("/api/products")).status, 401);
+  assert.equal((await owner.get("/api/products")).status, 401);
+  assert.equal(
+    (await mutation(request(app), "/api/auth/password", b)).status,
+    400,
+  );
+});
+test("Card order remains pending until signed payment; expiry releases stock exactly once", async () => {
+  const real = new Stripe("sk_test_not_real");
+  let n = 0;
+  const sessions = new Map();
+  const fake = {
+    webhooks: real.webhooks,
+    checkout: {
+      sessions: {
+        create: async (body) => {
+          const id = "cs_card_" + ++n;
+          const session = {
+            id,
+            url: "https://checkout.stripe.com/test",
+            status: "open",
+            payment_status: "unpaid",
+            amount_total: body.line_items[0].price_data.unit_amount,
+            currency: body.line_items[0].price_data.currency,
+            metadata: body.metadata,
+            payment_intent: "pi_" + n,
+          };
+          sessions.set(id, session);
+          return session;
+        },
+        retrieve: async (id) => sessions.get(id),
+        expire: async (id) => {
+          sessions.get(id).status = "expired";
+          return sessions.get(id);
+        },
+      },
+    },
+  };
+  const cardApp = createApp(db, { stripe: fake }),
+    agent = request.agent(cardApp);
+  assert.equal(
+    (
+      await mutation(agent, "/api/auth/login", {
+        email: "owner@one.example",
+        password: "Different-passphrase-2026",
+      })
+    ).status,
+    200,
+  );
+  const p = (
+    await mutation(agent, "/api/products", {
+      name: "Card item",
+      category: "Other",
+      price: 1000,
+      stock: 5,
+    })
+  ).body;
+  const o = (
+    await mutation(agent, "/api/orders", {
+      client_id: randomUUID(),
+      items: [{ id: p.id, quantity: 2 }],
+      payment_method: "card",
+    })
+  ).body;
+  assert.equal(o.status, "pending");
+  assert.ok(o.checkout_url);
+  assert.equal(
+    (
+      await mutation(agent, "/api/orders/" + o.id + "/receipt", {
+        email: "customer@example.com",
+      })
+    ).status,
+    404,
+  );
+  async function webhook(type, session, id) {
+    const payload = JSON.stringify({ id, type, data: { object: session } });
+    return request(cardApp)
+      .post("/api/stripe/webhook")
+      .set("Content-Type", "application/json")
+      .set(
+        "stripe-signature",
+        real.webhooks.generateTestHeaderString({
+          payload,
+          secret: process.env.STRIPE_WEBHOOK_SECRET,
+        }),
+      )
+      .send(payload);
+  }
+  const s = sessions.get("cs_card_1");
+  assert.equal(
+    (
+      await webhook(
+        "checkout.session.completed",
+        { ...s, payment_status: "paid" },
+        "evt_card_paid",
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await db.query("SELECT status FROM orders WHERE id=$1", [o.id])).rows[0]
+      .status,
+    "paid",
+  );
+  assert.equal(
+    (
+      await webhook(
+        "checkout.session.completed",
+        { ...s, payment_status: "paid" },
+        "evt_card_paid",
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await db.query("SELECT stock FROM products WHERE id=$1", [p.id])).rows[0]
+      .stock,
+    3,
+  );
+  const o2 = (
+    await mutation(agent, "/api/orders", {
+      client_id: randomUUID(),
+      items: [{ id: p.id, quantity: 1 }],
+      payment_method: "card",
+    })
+  ).body;
+  assert.equal(o2.status, "pending");
+  const s2 = sessions.get("cs_card_2");
+  assert.equal(
+    (await webhook("checkout.session.expired", s2, "evt_card_expired")).status,
+    200,
+  );
+  assert.equal(
+    (await webhook("checkout.session.expired", s2, "evt_card_expired_again"))
+      .status,
+    200,
+  );
+  assert.equal(
+    (await db.query("SELECT stock FROM products WHERE id=$1", [p.id])).rows[0]
+      .stock,
+    3,
+  );
+  assert.equal(
+    (await db.query("SELECT status FROM orders WHERE id=$1", [o2.id])).rows[0]
+      .status,
+    "failed",
+  );
+});
+test("Production rejects plaintext HTTP and sets Secure cookies on HTTPS", async () => {
+  process.env.NODE_ENV = "production";
+  try {
+    const prod = createApp(db, { stripe: new Stripe("sk_test_not_real") });
+    assert.equal((await request(prod).get("/api/health")).status, 400);
+    const r = await request(prod)
+      .post("/api/auth/login")
+      .set("X-Forwarded-Proto", "https")
+      .set("Origin", origin)
+      .send({
+        email: "owner@one.example",
+        password: "Different-passphrase-2026",
+      });
+    assert.equal(r.status, 200);
+    assert.match(r.headers["set-cookie"][0], /Secure/);
+    assert.match(
+      r.headers["content-security-policy"],
+      /frame-ancestors 'none'/,
+    );
+    assert.equal(
+      (
+        await request(prod)
+          .post("/api/auth/register")
+          .set("X-Forwarded-Proto", "https")
+          .set("Origin", origin)
+          .send({
+            email: "fresh@example.com",
+            business_name: "Fresh store",
+            currency: "USD",
+            terms: true,
+          })
+      ).status,
+      503,
+    );
+  } finally {
+    process.env.NODE_ENV = "test";
+  }
+});
