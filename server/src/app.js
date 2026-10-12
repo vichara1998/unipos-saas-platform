@@ -1,0 +1,913 @@
+import express from "express";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
+import cookieParser from "cookie-parser";
+import bcrypt from "bcryptjs";
+import { randomUUID } from "node:crypto";
+import Stripe from "stripe";
+import { z } from "zod";
+import { transaction } from "./db.js";
+import {
+  authenticate,
+  issue,
+  oneTimeToken,
+  consumeToken,
+  config,
+} from "./auth.js";
+import {
+  email,
+  password,
+  uuid,
+  productSchema,
+  promoSchema,
+  orderSchema,
+  totals,
+  fail,
+  publicUser,
+  licensed,
+} from "./domain.js";
+import { mail, escapeHtml } from "./mail.js";
+const asyncRoute = (fn) => (req, res, next) =>
+  Promise.resolve(fn(req, res, next)).catch(next);
+export function createApp(db, options = {}) {
+  const app = express(),
+    url = process.env.APP_URL || "http://localhost:5173";
+  const stripe =
+    options.stripe ||
+    (process.env.STRIPE_SECRET_KEY
+      ? new Stripe(process.env.STRIPE_SECRET_KEY)
+      : null);
+  const auth = authenticate(db, "business"),
+    account = authenticate(db, "business", false),
+    admin = authenticate(db, "admin", false);
+  app.set("trust proxy", process.env.NODE_ENV === "production" ? 1 : false);
+  app.disable("x-powered-by");
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", "https:", "data:"],
+          connectSrc: ["'self'"],
+          objectSrc: ["'none'"],
+          frameAncestors: ["'none'"],
+        },
+      },
+    }),
+  );
+  app.use((req, res, next) => {
+    if (process.env.NODE_ENV === "production" && !req.secure)
+      return res.status(400).json({ error: "HTTPS is required" });
+    next();
+  });
+  app.post(
+    "/api/stripe/webhook",
+    express.raw({ type: "application/json", limit: "1mb" }),
+    asyncRoute(async (req, res) => {
+      if (!stripe || !process.env.STRIPE_WEBHOOK_SECRET)
+        fail(503, "Stripe is not configured");
+      let event;
+      try {
+        event = stripe.webhooks.constructEvent(
+          req.body,
+          req.headers["stripe-signature"],
+          process.env.STRIPE_WEBHOOK_SECRET,
+        );
+      } catch {
+        fail(400, "Invalid webhook signature");
+      }
+      await transaction(db, async (c) => {
+        const exists = await c.query(
+          "INSERT INTO webhook_events(id) VALUES($1) ON CONFLICT DO NOTHING RETURNING id",
+          [event.id],
+        );
+        if (!exists.rowCount) return;
+        const session = event.data.object;
+        if (
+          [
+            "checkout.session.completed",
+            "checkout.session.async_payment_succeeded",
+          ].includes(event.type) &&
+          session.payment_status === "paid"
+        ) {
+          if (session.metadata?.kind === "license") {
+            const userId = uuid.parse(session.metadata.user_id),
+              module = z
+                .enum([
+                  "base",
+                  "restaurant",
+                  "salon",
+                  "multi_location",
+                  "extra_users",
+                ])
+                .parse(session.metadata.module);
+            const { rows } = await c.query(
+              "SELECT * FROM users WHERE id=$1 FOR UPDATE",
+              [userId],
+            );
+            const user = rows[0];
+            if (!user) return;
+            const prior = await c.query(
+              "SELECT id FROM license_payments WHERE stripe_payment_id=$1",
+              [session.id],
+            );
+            if (prior.rowCount) return;
+            const expiry = new Date(Date.now() + 365 * 86400000);
+            await c.query(
+              "INSERT INTO license_payments(id,user_id,stripe_payment_id,amount,module,expires_at) VALUES($1,$2,$3,$4,$5,$6)",
+              [
+                randomUUID(),
+                userId,
+                session.id,
+                session.amount_total,
+                module,
+                expiry,
+              ],
+            );
+            if (module === "base")
+              await c.query(
+                "UPDATE users SET license_expiry=$1,status=CASE WHEN status IN ('approved','active') THEN 'active' ELSE status END WHERE id=$2",
+                [expiry, userId],
+              );
+            else {
+              await c.query(
+                "INSERT INTO module_licenses(user_id,module,expires_at) VALUES($1,$2,$3) ON CONFLICT(user_id,module) DO UPDATE SET expires_at=excluded.expires_at",
+                [userId, module, expiry],
+              );
+              await c.query(
+                "UPDATE users SET module_keys=ARRAY(SELECT DISTINCT unnest(module_keys || ARRAY[$1]::text[])) WHERE id=$2",
+                [module, userId],
+              );
+            }
+            await mail(
+              c,
+              user.email,
+              "Your UniPOS payment receipt",
+              `<p>Payment received for ${escapeHtml(module)}. Amount: ${session.amount_total} minor units, ${escapeHtml(session.currency.toUpperCase())}. License expiry: ${expiry.toISOString().slice(0, 10)}.</p>`,
+            );
+          } else if (session.metadata?.kind === "sale") {
+            if (
+              session.currency?.toUpperCase() !==
+              (
+                await c.query("SELECT currency FROM users WHERE id=$1", [
+                  session.metadata.user_id,
+                ])
+              ).rows[0]?.currency
+            )
+              throw new Error("Payment currency mismatch");
+            const { rows } = await c.query(
+              "UPDATE orders SET status='paid',stripe_payment_id=$1 WHERE id=$2 AND user_id=$3 AND status='pending' AND total=$4 RETURNING id",
+              [
+                session.payment_intent,
+                session.metadata.order_id,
+                session.metadata.user_id,
+                session.amount_total,
+              ],
+            );
+            if (rows.length === 0) {
+              const { rows: orders } = await c.query(
+                "SELECT status FROM orders WHERE id=$1",
+                [session.metadata.order_id],
+              );
+              if (orders[0]?.status === "pending")
+                throw new Error("Payment amount mismatch");
+              if (orders[0]?.status === "failed")
+                throw new Error(
+                  "Late payment for released stock: operator reconciliation required",
+                );
+            }
+          }
+        }
+        if (
+          [
+            "checkout.session.expired",
+            "checkout.session.async_payment_failed",
+          ].includes(event.type) &&
+          session.metadata?.kind === "sale"
+        )
+          await releaseOrder(
+            c,
+            session.metadata.order_id,
+            session.metadata.user_id,
+          );
+      });
+      res.json({ received: true });
+    }),
+  );
+  app.use(express.json({ limit: "256kb" }), cookieParser());
+  app.use("/api", (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    if (
+      !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
+      req.headers.origin !== new URL(url).origin
+    ) {
+      const expectedOrigin = new URL(url).origin;
+      const receivedOrigin = req.headers.origin || "(missing)";
+      if (process.env.NODE_ENV !== "production") {
+        console.warn("UniPOS origin rejected", {
+          expectedOrigin,
+          receivedOrigin,
+        });
+        return res.status(403).json({
+          error: `Request origin is not allowed. Expected: ${expectedOrigin}; received: ${receivedOrigin}`,
+        });
+      }
+      return res.status(403).json({ error: "Request origin is not allowed" });
+    }
+    next();
+  });
+  app.use(
+    "/api",
+    rateLimit({
+      windowMs: 60000,
+      limit: 300,
+      standardHeaders: "draft-8",
+      legacyHeaders: false,
+    }),
+  );
+  const loginLimit = rateLimit({
+    windowMs: 15 * 60000,
+    limit: 20,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+  });
+  const registrationLimit = rateLimit({
+    windowMs: 3600000,
+    limit: 10,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+  });
+  app.get("/api/health", (req, res) =>
+    res.json(
+      process.env.NODE_ENV === "production"
+        ? { ok: true }
+        : { ok: true, expectedOrigin: new URL(url).origin },
+    ),
+  );
+  app.post(
+    "/api/auth/register",
+    registrationLimit,
+    asyncRoute(async (req, res) => {
+      if (
+        process.env.NODE_ENV === "production" &&
+        process.env.LEGAL_READY !== "true"
+      )
+        fail(503, "Registration awaits client-approved legal documents");
+      const body = z
+        .object({
+          email,
+          business_name: z.string().trim().min(2).max(120),
+          currency: z.enum(["LKR", "USD"]),
+          terms: z.literal(true),
+        })
+        .parse(req.body);
+      await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "INSERT INTO users(id,email,business_name,currency) VALUES($1,$2,$3,$4) ON CONFLICT(email) DO NOTHING RETURNING *",
+          [randomUUID(), body.email, body.business_name, body.currency],
+        );
+        if (rows[0])
+          await mail(
+            c,
+            process.env.ADMIN_EMAIL,
+            "New UniPOS approval request",
+            `<p>${escapeHtml(body.business_name)} (${escapeHtml(body.email)}) requested access.</p><p><a href="${url}/superadmin">Sign in to approve or reject</a></p>`,
+          );
+      });
+      res.status(202).json({
+        message:
+          "If this email is new, your approval request has been submitted.",
+      });
+    }),
+  );
+  app.post(
+    "/api/auth/login",
+    loginLimit,
+    asyncRoute(async (req, res) => {
+      const body = z
+        .object({ email, password: z.string().max(72) })
+        .parse(req.body);
+      const { rows } = await db.query("SELECT * FROM users WHERE email=$1", [
+        body.email,
+      ]);
+      const u = rows[0];
+      const valid = await bcrypt.compare(
+        body.password,
+        u?.password_hash ||
+          "$2b$12$9SMBbLfIv.wDeer28YxZxOFv1VpHJ.YrA9rdnNNDDm/NWUVUtO/.i",
+      );
+      if (!u || !valid) fail(401, "Invalid email or password");
+      if (!["approved", "active"].includes(u.status))
+        fail(403, "Admin approval is required");
+      await issue(db, res, u, "business");
+      res.json(publicUser(u));
+    }),
+  );
+  app.post(
+    "/api/admin/login",
+    loginLimit,
+    asyncRoute(async (req, res) => {
+      const b = z
+        .object({ email, password: z.string().max(72) })
+        .parse(req.body);
+      const { rows } = await db.query(
+        "SELECT * FROM admin_users WHERE email=$1",
+        [b.email],
+      );
+      const u = rows[0];
+      const valid = await bcrypt.compare(
+        b.password,
+        u?.password_hash ||
+          "$2b$12$9SMBbLfIv.wDeer28YxZxOFv1VpHJ.YrA9rdnNNDDm/NWUVUtO/.i",
+      );
+      if (!u || !valid) fail(401, "Invalid admin credentials");
+      await issue(db, res, u, "admin");
+      await db.query("UPDATE admin_users SET last_login=now() WHERE id=$1", [
+        u.id,
+      ]);
+      res.json({ email: u.email, kind: "admin" });
+    }),
+  );
+  app.post(
+    "/api/auth/logout",
+    account,
+    asyncRoute(async (req, res) => {
+      await db.query("DELETE FROM sessions WHERE id=$1", [req.sessionId]);
+      res.clearCookie(config.business.cookie, { path: "/api" });
+      res.json({ ok: true });
+    }),
+  );
+  app.post(
+    "/api/admin/logout",
+    admin,
+    asyncRoute(async (req, res) => {
+      await db.query("DELETE FROM sessions WHERE id=$1", [req.sessionId]);
+      res.clearCookie(config.admin.cookie, { path: "/api" });
+      res.json({ ok: true });
+    }),
+  );
+  app.post(
+    "/api/auth/forgot",
+    registrationLimit,
+    asyncRoute(async (req, res) => {
+      const e = email.parse(req.body.email);
+      await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "SELECT * FROM users WHERE email=$1 AND status IN ('approved','active')",
+          [e],
+        );
+        if (rows[0]) {
+          const token = await oneTimeToken(c, rows[0], "reset", 1);
+          await mail(
+            c,
+            e,
+            "Reset your UniPOS password",
+            `<p><a href="${url}/?action=reset#${token}">Set a new password</a></p><p>This link expires in one hour.</p>`,
+          );
+        }
+      });
+      res.json({
+        message: "If the account is eligible, a reset email will be sent.",
+      });
+    }),
+  );
+  app.post(
+    "/api/auth/password",
+    loginLimit,
+    asyncRoute(async (req, res) => {
+      const b = z
+        .object({
+          token: z.string().regex(/^[a-f0-9]{64}$/),
+          purpose: z.enum(["activate", "reset"]),
+          password,
+        })
+        .parse(req.body);
+      const ph = await bcrypt.hash(b.password, 12);
+      await transaction(db, async (c) => {
+        const id = await consumeToken(c, b.token, b.purpose);
+        const updated = await c.query(
+          "UPDATE users SET password_hash=$1 WHERE id=$2 AND status IN ('approved','active') RETURNING id",
+          [ph, id],
+        );
+        if (!updated.rowCount) fail(403, "Account is not approved");
+        await c.query("DELETE FROM sessions WHERE subject_id=$1", [id]);
+      });
+      res.json({ message: "Password saved. You can now sign in." });
+    }),
+  );
+  app.get(
+    "/api/account",
+    account,
+    asyncRoute(async (req, res) => {
+      const { rows: payments } = await db.query(
+        "SELECT amount,module,paid_at,expires_at FROM license_payments WHERE user_id=$1 ORDER BY paid_at DESC",
+        [req.user.id],
+      );
+      const { rows: modules } = await db.query(
+        "SELECT module,expires_at FROM module_licenses WHERE user_id=$1 AND expires_at>now()",
+        [req.user.id],
+      );
+      res.json({ ...publicUser(req.user), payments, modules });
+    }),
+  );
+  app.get(
+    "/api/products",
+    auth,
+    asyncRoute(async (req, res) => {
+      const { rows } = await db.query(
+        "SELECT * FROM products WHERE user_id=$1 ORDER BY name",
+        [req.user.id],
+      );
+      res.json(rows);
+    }),
+  );
+  app.post(
+    "/api/products",
+    auth,
+    asyncRoute(async (req, res) => {
+      const p = productSchema.parse(req.body);
+      const { rows } = await db.query(
+        "INSERT INTO products(id,user_id,name,category,price,stock,enabled,image) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",
+        [
+          randomUUID(),
+          req.user.id,
+          p.name,
+          p.category,
+          p.price,
+          p.stock,
+          p.enabled,
+          p.image,
+        ],
+      );
+      res.status(201).json(rows[0]);
+    }),
+  );
+  app.put(
+    "/api/products/:id",
+    auth,
+    asyncRoute(async (req, res) => {
+      const id = uuid.parse(req.params.id),
+        p = productSchema.parse(req.body);
+      const { rows } = await db.query(
+        "UPDATE products SET name=$1,category=$2,price=$3,stock=$4,enabled=$5,image=$6,updated_at=now() WHERE id=$7 AND user_id=$8 RETURNING *",
+        [
+          p.name,
+          p.category,
+          p.price,
+          p.stock,
+          p.enabled,
+          p.image,
+          id,
+          req.user.id,
+        ],
+      );
+      if (!rows[0]) fail(404, "Product not found");
+      res.json(rows[0]);
+    }),
+  );
+  app.get(
+    "/api/promotions",
+    auth,
+    asyncRoute(async (req, res) =>
+      res.json(
+        (
+          await db.query(
+            "SELECT * FROM promotions WHERE user_id=$1 ORDER BY created_at DESC",
+            [req.user.id],
+          )
+        ).rows,
+      ),
+    ),
+  );
+  app.post(
+    "/api/promotions",
+    auth,
+    asyncRoute(async (req, res) => {
+      const p = promoSchema.parse(req.body);
+      res
+        .status(201)
+        .json(
+          (
+            await db.query(
+              "INSERT INTO promotions(id,user_id,name,type,value,active) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",
+              [randomUUID(), req.user.id, p.name, p.type, p.value, p.active],
+            )
+          ).rows[0],
+        );
+    }),
+  );
+  app.put(
+    "/api/promotions/:id",
+    auth,
+    asyncRoute(async (req, res) => {
+      const p = promoSchema.parse(req.body);
+      const { rows } = await db.query(
+        "UPDATE promotions SET name=$1,type=$2,value=$3,active=$4 WHERE id=$5 AND user_id=$6 RETURNING *",
+        [
+          p.name,
+          p.type,
+          p.value,
+          p.active,
+          uuid.parse(req.params.id),
+          req.user.id,
+        ],
+      );
+      if (!rows[0]) fail(404, "Promotion not found");
+      res.json(rows[0]);
+    }),
+  );
+  app.get(
+    "/api/orders",
+    auth,
+    asyncRoute(async (req, res) =>
+      res.json(
+        (
+          await db.query(
+            "SELECT * FROM orders WHERE user_id=$1 ORDER BY timestamp DESC LIMIT 200",
+            [req.user.id],
+          )
+        ).rows,
+      ),
+    ),
+  );
+  app.post(
+    "/api/orders",
+    auth,
+    asyncRoute(async (req, res) => {
+      const b = orderSchema.parse(req.body);
+      if (b.payment_method === "card" && !stripe)
+        fail(503, "Card payments require Stripe configuration");
+      const order = await transaction(db, async (c) => {
+        // Serialize orders per tenant: safe idempotency and predictable stock changes.
+        const current = (
+          await c.query("SELECT * FROM users WHERE id=$1 FOR UPDATE", [
+            req.user.id,
+          ])
+        ).rows[0];
+        if (!current || !licensed(current))
+          fail(402, "License is no longer active");
+        const existing = await c.query(
+          "SELECT * FROM orders WHERE user_id=$1 AND client_id=$2",
+          [req.user.id, b.client_id],
+        );
+        if (existing.rows[0]) return existing.rows[0];
+        const { rows } = await c.query(
+          "SELECT * FROM products WHERE user_id=$1 AND id=ANY($2::uuid[]) AND enabled=true ORDER BY id FOR UPDATE",
+          [req.user.id, b.items.map((i) => i.id)],
+        );
+        if (rows.length !== b.items.length)
+          fail(400, "One or more products are unavailable");
+        const items = b.items.map((i) => {
+          const p = rows.find((p) => p.id === i.id);
+          if (p.stock !== null && p.stock < i.quantity)
+            fail(409, `Insufficient stock for ${p.name}`);
+          return {
+            id: p.id,
+            name: p.name,
+            price: p.price,
+            quantity: i.quantity,
+          };
+        });
+        let promo = null;
+        if (b.promo_id) {
+          promo = (
+            await c.query(
+              "SELECT * FROM promotions WHERE id=$1 AND user_id=$2 AND active=true",
+              [b.promo_id, req.user.id],
+            )
+          ).rows[0];
+          if (!promo) fail(400, "Promotion is unavailable");
+        }
+        const t = totals(items, promo);
+        if (
+          b.payment_method === "cash" &&
+          (b.cash_received === null || b.cash_received < t.total)
+        )
+          fail(400, "Cash received must cover the total");
+        if (b.payment_method === "card" && t.total === 0)
+          fail(400, "Use cash for a zero-total order");
+        for (const i of items)
+          await c.query(
+            "UPDATE products SET stock=stock-$1,updated_at=now() WHERE id=$2 AND user_id=$3 AND stock IS NOT NULL",
+            [i.quantity, i.id, req.user.id],
+          );
+        const { rows: saved } = await c.query(
+          "INSERT INTO orders(id,user_id,client_id,items_json,subtotal,discount_amount,total,payment_method,cash_received,promo_id,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *",
+          [
+            randomUUID(),
+            req.user.id,
+            b.client_id,
+            JSON.stringify(items),
+            t.subtotal,
+            t.discount_amount,
+            t.total,
+            b.payment_method,
+            b.cash_received,
+            b.promo_id,
+            b.payment_method === "cash" ? "paid" : "pending",
+          ],
+        );
+        return saved[0];
+      });
+      if (order.payment_method === "card" && order.status === "pending") {
+        try {
+          const session = await stripe.checkout.sessions.create(
+            {
+              mode: "payment",
+              payment_method_types: ["card"],
+              line_items: [
+                {
+                  price_data: {
+                    currency: req.user.currency.toLowerCase(),
+                    unit_amount: order.total,
+                    product_data: {
+                      name: `UniPOS order ${order.id.slice(0, 8)}`,
+                    },
+                  },
+                  quantity: 1,
+                },
+              ],
+              metadata: {
+                kind: "sale",
+                order_id: order.id,
+                user_id: req.user.id,
+              },
+              success_url: `${url}/?payment=success`,
+              cancel_url: `${url}/?payment=cancelled`,
+            },
+            { idempotencyKey: `sale-${order.id}` },
+          );
+          await db.query(
+            "UPDATE orders SET checkout_session_id=$1 WHERE id=$2 AND user_id=$3",
+            [session.id, order.id, req.user.id],
+          );
+          res.status(201).json({ ...order, checkout_url: session.url });
+        } catch (e) {
+          /* Pending stock is released by expiry webhook or operator cancellation. */ fail(
+            503,
+            "Payment checkout unavailable. Order remains pending; retry with the same order ID.",
+          );
+        }
+      } else res.status(201).json(order);
+    }),
+  );
+  app.post(
+    "/api/orders/:id/cancel",
+    auth,
+    asyncRoute(async (req, res) => {
+      const id = uuid.parse(req.params.id);
+      await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "SELECT * FROM orders WHERE id=$1 AND user_id=$2 FOR UPDATE",
+          [id, req.user.id],
+        );
+        if (!rows[0]) fail(404, "Order not found");
+        if (rows[0].status !== "pending")
+          fail(409, "Only pending payments can be cancelled");
+        if (!stripe) fail(503, "Stripe configuration required");
+        if (!rows[0].checkout_session_id)
+          fail(409, "Payment state must be reconciled by an administrator");
+        const s = await stripe.checkout.sessions.retrieve(
+          rows[0].checkout_session_id,
+        );
+        if (s.metadata?.order_id !== id || s.metadata?.user_id !== req.user.id)
+          fail(409, "Payment identity mismatch");
+        if (s.status === "complete")
+          fail(409, "Payment has completed; wait for confirmation");
+        if (s.status === "open") await stripe.checkout.sessions.expire(s.id);
+        await releaseOrder(c, id, req.user.id);
+      });
+      res.json({ ok: true });
+    }),
+  );
+  app.post(
+    "/api/orders/:id/receipt",
+    auth,
+    asyncRoute(async (req, res) => {
+      const to = email.parse(req.body.email);
+      const { rows } = await db.query(
+        "SELECT * FROM orders WHERE id=$1 AND user_id=$2 AND status='paid'",
+        [uuid.parse(req.params.id), req.user.id],
+      );
+      if (!rows[0]) fail(404, "Paid order not found");
+      const o = rows[0];
+      await mail(
+        db,
+        to,
+        `${req.user.business_name} · Receipt`,
+        receiptHtml(o, req.user),
+      );
+      res.json({ message: "Receipt queued for delivery" });
+    }),
+  );
+  app.post(
+    "/api/billing/checkout",
+    account,
+    asyncRoute(async (req, res) => {
+      if (!stripe) fail(503, "Billing requires Stripe configuration");
+      const module = z
+        .enum(["base", "restaurant", "salon", "multi_location", "extra_users"])
+        .parse(req.body.module);
+      if (module !== "base" && process.env.ENABLE_MODULE_BILLING !== "true")
+        fail(
+          409,
+          "Module billing is disabled until specialized workflows are delivered",
+        );
+      const key = `STRIPE_${module.toUpperCase()}_${req.user.currency}`;
+      const price = process.env[key];
+      if (!price) fail(503, "Price has not been configured");
+      const s = await stripe.checkout.sessions.create({
+        mode: "payment",
+        customer_email: req.user.email,
+        line_items: [{ price, quantity: 1 }],
+        metadata: { kind: "license", user_id: req.user.id, module },
+        success_url: `${url}/?billing=success`,
+        cancel_url: `${url}/?billing=cancelled`,
+      });
+      res.json({ url: s.url });
+    }),
+  );
+  app.get("/api/admin/me", admin, (req, res) =>
+    res.json({ email: req.user.email, kind: "admin" }),
+  );
+  app.get(
+    "/api/admin/businesses",
+    admin,
+    asyncRoute(async (req, res) => {
+      const { rows } = await db.query(
+        "SELECT id,email,business_name,currency,status,module_keys,license_expiry,created_at FROM users ORDER BY created_at DESC LIMIT 1000",
+      );
+      res.json(
+        rows.map((u) => ({
+          ...publicUser(u),
+          created_at: u.created_at,
+          display_status:
+            u.status === "active" && new Date(u.license_expiry) <= new Date()
+              ? "expired"
+              : u.status,
+        })),
+      );
+    }),
+  );
+  app.get(
+    "/api/admin/businesses/:id/payments",
+    admin,
+    asyncRoute(async (req, res) =>
+      res.json(
+        (
+          await db.query(
+            "SELECT * FROM license_payments WHERE user_id=$1 ORDER BY paid_at DESC",
+            [uuid.parse(req.params.id)],
+          )
+        ).rows,
+      ),
+    ),
+  );
+  app.post(
+    "/api/admin/businesses/:id/action",
+    admin,
+    asyncRoute(async (req, res) => {
+      const id = uuid.parse(req.params.id),
+        b = z
+          .object({
+            action: z.enum(["approve", "reject", "extend", "revoke"]),
+            reason: z.string().max(500).default(""),
+            days: z.number().int().min(1).max(730).default(365),
+          })
+          .parse(req.body);
+      await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "SELECT * FROM users WHERE id=$1 FOR UPDATE",
+          [id],
+        );
+        const u = rows[0];
+        if (!u) fail(404, "Business not found");
+        if (["approve", "reject"].includes(b.action) && u.status !== "pending")
+          fail(409, "Only pending accounts can be approved or rejected");
+        if (b.action === "approve") {
+          await c.query(
+            "UPDATE users SET status=CASE WHEN license_expiry>now() THEN 'active' ELSE 'approved' END WHERE id=$1",
+            [id],
+          );
+          const token = await oneTimeToken(c, u, "activate");
+          await mail(
+            c,
+            u.email,
+            "Welcome to UniPOS",
+            `<p>Your business has been approved.</p><p><a href="${url}/?action=activate#${token}">Activate your account</a></p><p>This link expires in 24 hours. If it expires, use the password reset page.</p>`,
+          );
+        }
+        if (b.action === "reject") {
+          if (!b.reason.trim()) fail(400, "Please provide a rejection reason");
+          await c.query("UPDATE users SET status='rejected' WHERE id=$1", [id]);
+          await mail(
+            c,
+            u.email,
+            "Your UniPOS application",
+            `<p>We are unable to approve your application at this time.</p><p>${escapeHtml(b.reason)}</p>`,
+          );
+        }
+        if (b.action === "extend") {
+          if (!["approved", "active"].includes(u.status))
+            fail(409, "An approved account is required");
+          const expiry = new Date(
+            Math.max(Date.now(), new Date(u.license_expiry || 0).getTime()) +
+              b.days * 86400000,
+          );
+          await c.query(
+            "UPDATE users SET license_expiry=$1,status='active' WHERE id=$2",
+            [expiry, id],
+          );
+        }
+        if (b.action === "revoke") {
+          await c.query("UPDATE users SET status='revoked' WHERE id=$1", [id]);
+          await c.query("DELETE FROM sessions WHERE subject_id=$1", [id]);
+        }
+        await c.query(
+          "INSERT INTO audit_log(id,actor_id,action,target_id) VALUES($1,$2,$3,$4)",
+          [randomUUID(), req.user.id, b.action, id],
+        );
+      });
+      res.json({ ok: true });
+    }),
+  );
+  app.get(
+    "/api/admin/revenue",
+    admin,
+    asyncRoute(async (req, res) => {
+      const { rows } = await db.query(
+        "SELECT currency,count(*)::int AS active_licenses FROM users WHERE status='active' AND license_expiry>now() GROUP BY currency",
+      );
+      const paid = await db.query(
+        "SELECT u.currency,COALESCE(sum(p.amount),0)::bigint AS lifetime_revenue,COALESCE(sum(p.amount) FILTER(WHERE p.paid_at>now()-interval '365 days'),0)::bigint AS annual_revenue FROM license_payments p JOIN users u ON u.id=p.user_id GROUP BY u.currency",
+      );
+      const renewals = await db.query(
+        "SELECT count(*)::int AS upcoming FROM users WHERE status='active' AND license_expiry BETWEEN now() AND now()+interval '30 days'",
+      );
+      res.json({
+        licenses: rows,
+        revenue: paid.rows,
+        upcoming: renewals.rows[0].upcoming,
+      });
+    }),
+  );
+  app.get(
+    "/api/admin/export",
+    admin,
+    asyncRoute(async (req, res) => {
+      const { rows } = await db.query(
+        "SELECT email,business_name,currency,status,license_expiry FROM users ORDER BY created_at DESC",
+      );
+      const csvCell = (v) =>
+        '"' +
+        String(v ?? "")
+          .replace(/^[=+@-]/, "' $&")
+          .replaceAll('"', '""') +
+        '"';
+      res
+        .type("text/csv")
+        .attachment("unipos-businesses.csv")
+        .send(
+          "email,business_name,currency,status,license_expiry\r\n" +
+            rows
+              .map((r) => Object.values(r).map(csvCell).join(","))
+              .join("\r\n"),
+        );
+    }),
+  );
+  app.use("/api", (req, res) =>
+    res.status(404).json({ error: "Endpoint not found" }),
+  );
+  app.use((e, req, res, next) => {
+    if (e instanceof z.ZodError)
+      return res
+        .status(400)
+        .json({ error: e.issues.map((i) => i.message).join("; ") });
+    if (e.type === "entity.parse.failed")
+      return res.status(400).json({ error: "Invalid JSON" });
+    if (e.code === "23505")
+      return res.status(409).json({ error: "Record already exists" });
+    if (!e.status) console.error("Request failed:", e.code || e.name);
+    res
+      .status(e.status || 500)
+      .json({ error: e.status ? e.message : "Unexpected server error" });
+  });
+  return app;
+}
+async function releaseOrder(c, id, userId) {
+  const { rows } = await c.query(
+    "UPDATE orders SET status='failed' WHERE id=$1 AND user_id=$2 AND status='pending' RETURNING items_json",
+    [id, userId],
+  );
+  if (rows[0])
+    for (const i of rows[0].items_json)
+      await c.query(
+        "UPDATE products SET stock=stock+$1 WHERE id=$2 AND user_id=$3 AND stock IS NOT NULL",
+        [i.quantity, i.id, userId],
+      );
+}
+function receiptHtml(o, u) {
+  return `<h2>${escapeHtml(u.business_name)}</h2><p>Receipt ${o.id} · ${new Date(o.timestamp).toISOString()}</p><ul>${o.items_json.map((i) => `<li>${escapeHtml(i.name)} × ${i.quantity} — ${((i.price * i.quantity) / 100).toFixed(2)}</li>`).join("")}</ul><p>Subtotal: ${(o.subtotal / 100).toFixed(2)}<br>Discount: ${(o.discount_amount / 100).toFixed(2)}<br><strong>Total: ${(o.total / 100).toFixed(2)} ${u.currency}</strong><br>Payment: ${o.payment_method}</p>`;
+}
