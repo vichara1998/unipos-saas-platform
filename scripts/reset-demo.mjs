@@ -3,6 +3,7 @@ import { access } from "node:fs/promises";
 import { resolve } from "node:path";
 import bcrypt from "bcryptjs";
 import { password, email } from "../server/src/domain.js";
+import { acquireLocalDatabaseLock } from "./local-db-lock.mjs";
 if (process.env.NODE_ENV === "production")
   throw new Error("Demo recovery cannot run in production.");
 await access(".local-data/postgres");
@@ -12,8 +13,12 @@ const ownerPassword = password.parse(process.env.DEMO_PASSWORD);
 const adminPassword = password.parse(process.env.ADMIN_PASSWORD);
 const ownerHash = await bcrypt.hash(ownerPassword, 12);
 const adminHash = await bcrypt.hash(adminPassword, 12);
-const db = new PGlite(resolve(".local-data/postgres"));
+const releaseDatabaseLock = await acquireLocalDatabaseLock(
+  resolve(".local-data"),
+);
+let db;
 try {
+  db = new PGlite(resolve(".local-data/postgres"));
   await db.exec("BEGIN");
   const owner = await db.query(
     "UPDATE users SET password_hash=$1,status='active',license_expiry=$2 WHERE email=$3 RETURNING id",
@@ -45,5 +50,9 @@ try {
   await db.exec("ROLLBACK");
   throw e;
 } finally {
-  await db.close();
+  try {
+    if (db) await db.close();
+  } finally {
+    await releaseDatabaseLock();
+  }
 }
