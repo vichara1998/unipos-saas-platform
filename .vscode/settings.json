@@ -1,0 +1,11 @@
+{
+  "files.exclude": {
+    "**/node_modules": true,
+    "**/.local-data": true
+  },
+  "search.exclude": {
+    "**/client/dist": true,
+    "**/package-lock.json": true
+  },
+  "editor.tabSize": 2
+}
