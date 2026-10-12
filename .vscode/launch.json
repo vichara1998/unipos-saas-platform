@@ -1,0 +1,46 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Local API (embedded DB)",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["--watch", "--env-file=${workspaceFolder}/.env"],
+      "program": "${workspaceFolder}/scripts/demo.mjs",
+      "args": ["--dev"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "name": "Frontend (Vite)",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "npm run dev:frontend",
+      "cwd": "${workspaceFolder}"
+    },
+    {
+      "name": "PostgreSQL API",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/server/src/index.js",
+      "runtimeArgs": ["--watch", "--env-file=${workspaceFolder}/.env"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    }
+  ],
+  "compounds": [
+    {
+      "name": "UniPOS: local development",
+      "configurations": ["Local API (embedded DB)", "Frontend (Vite)"],
+      "stopAll": true
+    },
+    {
+      "name": "UniPOS: PostgreSQL development",
+      "configurations": ["PostgreSQL API", "Frontend (Vite)"],
+      "stopAll": true
+    }
+  ]
+}
