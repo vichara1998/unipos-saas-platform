@@ -1,0 +1,31 @@
+{
+  "name": "unipos",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "scripts": {
+    "dev": "concurrently \"npm run dev -w server\" \"npm run dev -w client\"",
+    "build": "npm run build -w client",
+    "start": "npm run start -w server",
+    "test": "npm run test -w server",
+    "db:migrate": "npm run db:migrate -w server",
+    "db:seed": "npm run db:seed -w server",
+    "reminders": "npm run reminders -w server",
+    "setup": "node scripts/setup.mjs",
+    "demo": "node --env-file=.env scripts/demo.mjs",
+    "format": "prettier --write client/src server/src server/test scripts client/vite.config.js *.json docs/*.md README.md",
+    "dev:local": "concurrently -k \"npm run dev:local-api\" \"npm run dev:frontend\"",
+    "dev:local-api": "node --watch --env-file=.env scripts/demo.mjs --dev",
+    "dev:frontend": "npm run dev -w client",
+    "dev:backend": "npm run dev -w server",
+    "demo:reset": "node --env-file=.env scripts/reset-demo.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "prettier": "^3.9.10"
+  }
+}
