@@ -744,9 +744,12 @@ export function createApp(db, options = {}) {
           ...publicUser(u),
           created_at: u.created_at,
           display_status:
-            u.status === "active" && new Date(u.license_expiry) <= new Date()
-              ? "expired"
-              : u.status,
+            u.status === "revoked"
+              ? "suspended"
+              : u.status === "active" &&
+                  new Date(u.license_expiry) <= new Date()
+                ? "expired"
+                : u.status,
         })),
       );
     }),
@@ -765,6 +768,257 @@ export function createApp(db, options = {}) {
       ),
     ),
   );
+  app.get(
+    "/api/admin/businesses/:id/workspace",
+    admin,
+    asyncRoute(async (req, res) => {
+      const id = uuid.parse(req.params.id);
+      const { rows: businesses } = await db.query(
+        "SELECT id,email,business_name,currency,status,module_keys,license_expiry,created_at FROM users WHERE id=$1",
+        [id],
+      );
+      if (!businesses[0]) fail(404, "Business not found");
+      const [products, promotions, orders, payments] = await Promise.all([
+        db.query("SELECT * FROM products WHERE user_id=$1 ORDER BY name", [id]),
+        db.query(
+          "SELECT * FROM promotions WHERE user_id=$1 ORDER BY created_at DESC",
+          [id],
+        ),
+        db.query(
+          "SELECT * FROM orders WHERE user_id=$1 ORDER BY timestamp DESC LIMIT 200",
+          [id],
+        ),
+        db.query(
+          "SELECT * FROM license_payments WHERE user_id=$1 ORDER BY paid_at DESC",
+          [id],
+        ),
+      ]);
+      const history = await db.query(
+        "SELECT EXISTS(SELECT 1 FROM orders WHERE user_id=$1) OR EXISTS(SELECT 1 FROM license_payments WHERE user_id=$1) AS has_financial_history",
+        [id],
+      );
+      res.json({
+        business: {
+          ...publicUser(businesses[0]),
+          created_at: businesses[0].created_at,
+        },
+        has_financial_history: history.rows[0].has_financial_history,
+        products: products.rows,
+        promotions: promotions.rows,
+        orders: orders.rows,
+        payments: payments.rows,
+      });
+    }),
+  );
+  app.put(
+    "/api/admin/businesses/:id",
+    admin,
+    asyncRoute(async (req, res) => {
+      const id = uuid.parse(req.params.id);
+      const b = z
+        .object({
+          email,
+          business_name: z.string().trim().min(2).max(120),
+          currency: z.enum(["LKR", "USD"]),
+        })
+        .parse(req.body);
+      await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "SELECT * FROM users WHERE id=$1 FOR UPDATE",
+          [id],
+        );
+        if (!rows[0]) fail(404, "Business not found");
+        if (b.email !== rows[0].email) {
+          const duplicate = await c.query(
+            "SELECT 1 FROM users WHERE email=$1 AND id<>$2",
+            [b.email, id],
+          );
+          if (duplicate.rowCount) fail(409, "Email is already in use");
+        }
+        if (b.currency !== rows[0].currency) {
+          const history = await c.query(
+            "SELECT EXISTS(SELECT 1 FROM orders WHERE user_id=$1) OR EXISTS(SELECT 1 FROM license_payments WHERE user_id=$1) AS has_history",
+            [id],
+          );
+          if (history.rows[0].has_history)
+            fail(409, "Currency cannot change after sales or payment history");
+        }
+        await c.query(
+          "UPDATE users SET email=$1,business_name=$2,currency=$3 WHERE id=$4",
+          [b.email, b.business_name, b.currency, id],
+        );
+        if (b.email !== rows[0].email) {
+          await c.query("DELETE FROM tokens WHERE user_id=$1", [id]);
+          await mail(
+            c,
+            rows[0].email,
+            "Your UniPOS business email was changed",
+            `<p>The owner email for ${escapeHtml(b.business_name)} was changed by an administrator to ${escapeHtml(b.email)}. If you did not expect this, contact your UniPOS administrator.</p>`,
+          );
+          if (rows[0].status === "approved") {
+            const token = await oneTimeToken(
+              c,
+              { ...rows[0], email: b.email },
+              "activate",
+            );
+            await mail(
+              c,
+              b.email,
+              "Your UniPOS account email was updated",
+              `<p>Your business account email was updated.</p><p><a href="${url}/?action=activate#${token}">Set your password</a></p><p>This link expires in 24 hours.</p>`,
+            );
+          }
+        }
+        await c.query(
+          "INSERT INTO audit_log(id,actor_id,action,target_id) VALUES($1,$2,'edit_profile',$3)",
+          [randomUUID(), req.user.id, id],
+        );
+      });
+      const { rows } = await db.query(
+        "SELECT id,email,business_name,currency,status,module_keys,license_expiry,created_at FROM users WHERE id=$1",
+        [id],
+      );
+      res.json({ ...publicUser(rows[0]), created_at: rows[0].created_at });
+    }),
+  );
+  app.post(
+    "/api/admin/businesses/:id/products",
+    admin,
+    asyncRoute(async (req, res) => {
+      const businessId = uuid.parse(req.params.id);
+      const p = productSchema.parse(req.body);
+      const product = await transaction(db, async (c) => {
+        await ensureBusiness(c, businessId);
+        const { rows } = await c.query(
+          "INSERT INTO products(id,user_id,name,category,price,stock,enabled,image) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",
+          [
+            randomUUID(),
+            businessId,
+            p.name,
+            p.category,
+            p.price,
+            p.stock,
+            p.enabled,
+            p.image,
+          ],
+        );
+        await auditAdmin(c, req.user.id, "create_product", businessId);
+        return rows[0];
+      });
+      res.status(201).json(product);
+    }),
+  );
+  app.put(
+    "/api/admin/businesses/:id/products/:productId",
+    admin,
+    asyncRoute(async (req, res) => {
+      const businessId = uuid.parse(req.params.id);
+      const productId = uuid.parse(req.params.productId);
+      const p = productSchema.parse(req.body);
+      const product = await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "UPDATE products SET name=$1,category=$2,price=$3,stock=$4,enabled=$5,image=$6,updated_at=now() WHERE id=$7 AND user_id=$8 RETURNING *",
+          [
+            p.name,
+            p.category,
+            p.price,
+            p.stock,
+            p.enabled,
+            p.image,
+            productId,
+            businessId,
+          ],
+        );
+        if (!rows[0]) fail(404, "Product not found");
+        await auditAdmin(c, req.user.id, "edit_product", businessId);
+        return rows[0];
+      });
+      res.json(product);
+    }),
+  );
+  app.post(
+    "/api/admin/businesses/:id/promotions",
+    admin,
+    asyncRoute(async (req, res) => {
+      const businessId = uuid.parse(req.params.id);
+      const p = promoSchema.parse(req.body);
+      const promotion = await transaction(db, async (c) => {
+        await ensureBusiness(c, businessId);
+        const { rows } = await c.query(
+          "INSERT INTO promotions(id,user_id,name,type,value,active) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",
+          [randomUUID(), businessId, p.name, p.type, p.value, p.active],
+        );
+        await auditAdmin(c, req.user.id, "create_promotion", businessId);
+        return rows[0];
+      });
+      res.status(201).json(promotion);
+    }),
+  );
+  app.put(
+    "/api/admin/businesses/:id/promotions/:promotionId",
+    admin,
+    asyncRoute(async (req, res) => {
+      const businessId = uuid.parse(req.params.id);
+      const promotionId = uuid.parse(req.params.promotionId);
+      const p = promoSchema.parse(req.body);
+      const promotion = await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "UPDATE promotions SET name=$1,type=$2,value=$3,active=$4 WHERE id=$5 AND user_id=$6 RETURNING *",
+          [p.name, p.type, p.value, p.active, promotionId, businessId],
+        );
+        if (!rows[0]) fail(404, "Promotion not found");
+        await auditAdmin(c, req.user.id, "edit_promotion", businessId);
+        return rows[0];
+      });
+      res.json(promotion);
+    }),
+  );
+  app.post(
+    "/api/admin/businesses/:id/orders/:orderId/fail",
+    admin,
+    asyncRoute(async (req, res) => {
+      const businessId = uuid.parse(req.params.id);
+      const orderId = uuid.parse(req.params.orderId);
+      const { rows } = await db.query(
+        "SELECT * FROM orders WHERE id=$1 AND user_id=$2",
+        [orderId, businessId],
+      );
+      const order = rows[0];
+      if (!order) fail(404, "Order not found");
+      if (order.status !== "pending" || order.payment_method !== "card")
+        fail(409, "Only pending card payments can be reconciled");
+      if (!stripe)
+        fail(503, "Stripe configuration required for reconciliation");
+      if (!order.checkout_session_id)
+        fail(409, "Order has no Stripe checkout session to reconcile");
+      const session = await stripe.checkout.sessions.retrieve(
+        order.checkout_session_id,
+      );
+      if (
+        session.metadata?.order_id !== order.id ||
+        session.metadata?.user_id !== businessId
+      )
+        fail(409, "Payment identity mismatch");
+      if (session.status === "complete" || session.payment_status === "paid")
+        fail(409, "Payment completed; the order cannot be marked failed");
+      if (session.status === "open")
+        await stripe.checkout.sessions.expire(session.id);
+      await transaction(db, async (c) => {
+        const { rows: locked } = await c.query(
+          "SELECT status FROM orders WHERE id=$1 AND user_id=$2 FOR UPDATE",
+          [orderId, businessId],
+        );
+        if (!locked[0] || locked[0].status !== "pending")
+          fail(409, "Order status changed; refresh and try again");
+        await releaseOrder(c, orderId, businessId);
+        await c.query(
+          "INSERT INTO audit_log(id,actor_id,action,target_id) VALUES($1,$2,'fail_order',$3)",
+          [randomUUID(), req.user.id, businessId],
+        );
+      });
+      res.json({ ok: true });
+    }),
+  );
   app.post(
     "/api/admin/businesses/:id/action",
     admin,
@@ -772,7 +1026,14 @@ export function createApp(db, options = {}) {
       const id = uuid.parse(req.params.id),
         b = z
           .object({
-            action: z.enum(["approve", "reject", "extend", "revoke"]),
+            action: z.enum([
+              "approve",
+              "reject",
+              "extend",
+              "revoke",
+              "suspend",
+              "reactivate",
+            ]),
             reason: z.string().max(500).default(""),
             days: z.number().int().min(1).max(730).default(365),
           })
@@ -821,9 +1082,19 @@ export function createApp(db, options = {}) {
             [expiry, id],
           );
         }
-        if (b.action === "revoke") {
+        if (["revoke", "suspend"].includes(b.action)) {
+          if (!["active", "approved"].includes(u.status))
+            fail(409, "Only approved businesses can be suspended");
           await c.query("UPDATE users SET status='revoked' WHERE id=$1", [id]);
           await c.query("DELETE FROM sessions WHERE subject_id=$1", [id]);
+        }
+        if (b.action === "reactivate") {
+          if (u.status !== "revoked")
+            fail(409, "Only suspended businesses can be reactivated");
+          await c.query(
+            "UPDATE users SET status=CASE WHEN license_expiry>now() THEN 'active' ELSE 'approved' END WHERE id=$1",
+            [id],
+          );
         }
         await c.query(
           "INSERT INTO audit_log(id,actor_id,action,target_id) VALUES($1,$2,$3,$4)",
@@ -907,6 +1178,16 @@ async function releaseOrder(c, id, userId) {
         "UPDATE products SET stock=stock+$1 WHERE id=$2 AND user_id=$3 AND stock IS NOT NULL",
         [i.quantity, i.id, userId],
       );
+}
+async function ensureBusiness(db, id) {
+  const { rows } = await db.query("SELECT id FROM users WHERE id=$1", [id]);
+  if (!rows[0]) fail(404, "Business not found");
+}
+async function auditAdmin(db, actorId, action, businessId) {
+  await db.query(
+    "INSERT INTO audit_log(id,actor_id,action,target_id) VALUES($1,$2,$3,$4)",
+    [randomUUID(), actorId, action, businessId],
+  );
 }
 function receiptHtml(o, u) {
   return `<h2>${escapeHtml(u.business_name)}</h2><p>Receipt ${o.id} · ${new Date(o.timestamp).toISOString()}</p><ul>${o.items_json.map((i) => `<li>${escapeHtml(i.name)} × ${i.quantity} — ${((i.price * i.quantity) / 100).toFixed(2)}</li>`).join("")}</ul><p>Subtotal: ${(o.subtotal / 100).toFixed(2)}<br>Discount: ${(o.discount_amount / 100).toFixed(2)}<br><strong>Total: ${(o.total / 100).toFixed(2)} ${u.currency}</strong><br>Payment: ${o.payment_method}</p>`;

@@ -85,6 +85,130 @@ test("Anonymous users cannot access POS or admin; business token cannot enter ad
   assert.equal((await owner.get("/api/admin/businesses")).status, 401);
   assert.equal((await administrator.get("/api/products")).status, 401);
 });
+test("Super admin can manage tenant profile, products, promotions, and reversible access", async () => {
+  const businessId = randomUUID();
+  await db.query(
+    "INSERT INTO users(id,email,password_hash,business_name,currency,status,license_expiry) VALUES($1,$2,$3,$4,'LKR','active',$5)",
+    [
+      businessId,
+      "manage@shop.example",
+      await bcrypt.hash(password, 12),
+      "Managed shop",
+      new Date(Date.now() + 365 * 86400000),
+    ],
+  );
+  const path = `/api/admin/businesses/${businessId}`;
+  const initial = await administrator.get(path + "/workspace");
+  assert.equal(initial.status, 200);
+  assert.equal(initial.body.business.email, "manage@shop.example");
+  assert.deepEqual(initial.body.products, []);
+  assert.equal(
+    (
+      await mutation(
+        administrator,
+        path,
+        {
+          email: "managed@shop.example",
+          business_name: "Managed shop updated",
+          currency: "USD",
+        },
+        "put",
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await mutation(
+        administrator,
+        path,
+        {
+          email: "owner@two.example",
+          business_name: "Managed shop",
+          currency: "USD",
+        },
+        "put",
+      )
+    ).status,
+    409,
+  );
+  const product = await mutation(administrator, path + "/products", {
+    name: "Admin-added tea",
+    category: "Pantry",
+    price: 12345,
+    stock: 8,
+    enabled: true,
+    image: null,
+  });
+  assert.equal(product.status, 201);
+  const promo = await mutation(administrator, path + "/promotions", {
+    name: "Admin discount",
+    type: "percent",
+    value: 15,
+    active: true,
+  });
+  assert.equal(promo.status, 201);
+  assert.equal(
+    (
+      await mutation(
+        administrator,
+        `/api/admin/businesses/${id2}/products/${product.body.id}`,
+        { ...product.body, name: "Wrong tenant" },
+        "put",
+      )
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await mutation(administrator, path + "/action", {
+        action: "suspend",
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await db.query("SELECT status FROM users WHERE id=$1", [businessId]))
+      .rows[0].status,
+    "revoked",
+  );
+  assert.equal(
+    (
+      await mutation(administrator, path + "/action", {
+        action: "reactivate",
+      })
+    ).status,
+    200,
+  );
+  const workspace = await administrator.get(path + "/workspace");
+  assert.equal(workspace.body.business.email, "managed@shop.example");
+  assert.equal(workspace.body.products.length, 1);
+  assert.equal(workspace.body.promotions.length, 1);
+  await db.query(
+    "INSERT INTO orders(id,user_id,client_id,items_json,subtotal,discount_amount,total,payment_method,status) VALUES($1,$2,$3,'[]',0,0,0,'cash','paid')",
+    [randomUUID(), businessId, randomUUID()],
+  );
+  const currencyChange = await mutation(
+    administrator,
+    path,
+    {
+      email: "managed@shop.example",
+      business_name: "Managed shop updated",
+      currency: "LKR",
+    },
+    "put",
+  );
+  assert.equal(currencyChange.status, 409);
+  assert.equal(
+    (await administrator.get(path + "/workspace")).body.has_financial_history,
+    true,
+  );
+  await db.query("DELETE FROM orders WHERE user_id=$1", [businessId]);
+  await db.query("DELETE FROM products WHERE user_id=$1", [businessId]);
+  await db.query("DELETE FROM promotions WHERE user_id=$1", [businessId]);
+  await db.query("DELETE FROM audit_log WHERE target_id=$1", [businessId]);
+  await db.query("DELETE FROM users WHERE id=$1", [businessId]);
+});
 test("Origin check rejects cross-site state changes", async () => {
   assert.equal(
     (
@@ -467,12 +591,22 @@ test("Card order remains pending until signed payment; expiry releases stock exa
     },
   };
   const cardApp = createApp(db, { stripe: fake }),
-    agent = request.agent(cardApp);
+    agent = request.agent(cardApp),
+    cardAdmin = request.agent(cardApp);
   assert.equal(
     (
       await mutation(agent, "/api/auth/login", {
         email: "owner@one.example",
         password: "Different-passphrase-2026",
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await mutation(cardAdmin, "/api/admin/login", {
+        email: "admin@test.example",
+        password,
       })
     ).status,
     200,
@@ -556,6 +690,21 @@ test("Card order remains pending until signed payment; expiry releases stock exa
   ).body;
   assert.equal(o2.status, "pending");
   const s2 = sessions.get("cs_card_2");
+  assert.equal(
+    (
+      await mutation(
+        cardAdmin,
+        `/api/admin/businesses/${id1}/orders/${o2.id}/fail`,
+        {},
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await db.query("SELECT stock FROM products WHERE id=$1", [p.id])).rows[0]
+      .stock,
+    3,
+  );
   assert.equal(
     (await webhook("checkout.session.expired", s2, "evt_card_expired")).status,
     200,

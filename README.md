@@ -6,6 +6,7 @@ UniPOS is a full-stack SaaS point-of-sale and business management platform for a
 
 - Business registration and approval workflows
 - Business owner and super-admin login flows
+- Super-admin management of business profiles, access, products, promotions, orders, and payment history
 - POS UI with products, promotions, carts, orders, and receipts
 - Inventory and pricing logic
 - License and renewal checks
@@ -80,4 +81,4 @@ npm run demo:reset
 - Do not commit your `.env` file.
 - Use the project root folder, not only the `client/` or `server/` folder, when running the workspace commands.
 - Local mode and PostgreSQL mode use separate databases and credentials.
-" 
+  "

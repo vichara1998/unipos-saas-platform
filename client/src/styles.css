@@ -120,6 +120,10 @@ small {
   position: fixed;
   top: 0;
   bottom: 0;
+  height: 100vh;
+  height: 100dvh;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
   display: flex;
   flex-direction: column;
   z-index: 20;
@@ -189,6 +193,7 @@ small {
 }
 .sidebar nav {
   display: flex;
+  flex: 0 0 auto;
   flex-direction: column;
   gap: 6px;
 }
@@ -222,6 +227,7 @@ small {
 .sidebar-bottom {
   margin-top: auto;
   padding-top: 30px;
+  flex-shrink: 0;
 }
 .help-card {
   background: var(--hover);
@@ -971,6 +977,50 @@ td small {
   padding: 27px;
   box-shadow: var(--shadow);
 }
+.modal.admin-modal {
+  width: min(1000px, 96vw);
+}
+.admin-detail-tabs {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  margin: 0 -4px 18px;
+  padding: 0 4px 10px;
+}
+.admin-detail-tabs button {
+  flex: 0 0 auto;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 9px 12px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+.admin-detail-tabs button.selected {
+  background: var(--green-light);
+  color: var(--green);
+}
+.admin-detail-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.admin-detail-form {
+  max-width: 650px;
+}
+.admin-detail-table {
+  max-height: min(52vh, 520px);
+}
+.admin-detail-table td {
+  max-width: 260px;
+  overflow-wrap: anywhere;
+}
+.admin-detail-table td .text-button + .text-button {
+  margin-left: 10px;
+}
 .modal-head {
   display: flex;
   align-items: center;
@@ -1569,6 +1619,11 @@ footer > span:last-child {
   }
   .sidebar.open {
     display: flex;
+  }
+  .sidebar {
+    height: 100vh;
+    height: 100dvh;
+    overflow-y: auto;
   }
   .sidebar.open .workspace strong {
     max-width: 150px;
