@@ -1,0 +1,337 @@
+import React, { useState } from "react";
+import {
+  Search,
+  Plus,
+  Check,
+  ShieldCheck,
+  RefreshCw,
+  Store,
+  Users,
+  CreditCard,
+  Download,
+} from "lucide-react";
+import { money, date } from "../utils.js";
+import { api } from "../storage.js";
+import { Badge, Empty, Field, Metric, Modal, PageHead } from "./ui.jsx";
+import { BusinessWorkspace } from "./business-workspace.jsx";
+
+export function Admin({ page, businesses, stats, reload, notify }) {
+  const [filter, setFilter] = useState("all"),
+    [search, setSearch] = useState(""),
+    [detail, setDetail] = useState(null),
+    [detailTab, setDetailTab] = useState("Profile"),
+    [action, setAction] = useState(null),
+    [busy, setBusy] = useState(false);
+  async function openBusiness(business) {
+    setBusy(true);
+    try {
+      setDetail(await api("/admin/businesses/" + business.id + "/workspace"));
+      setDetailTab("Profile");
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function refreshBusiness() {
+    if (detail)
+      setDetail(
+        await api("/admin/businesses/" + detail.business.id + "/workspace"),
+      );
+    await reload();
+  }
+  async function execute(e) {
+    e.preventDefault();
+    setBusy(true);
+    const f = Object.fromEntries(new FormData(e.target));
+    try {
+      await api("/admin/businesses/" + action.business.id + "/action", {
+        action: action.kind,
+        reason: f.reason || "",
+        days: Number(f.days || 365),
+      });
+      setAction(null);
+      notify("Business account updated");
+      reload();
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (page === "Revenue")
+    return (
+      <>
+        <PageHead
+          title="Your business at a glance"
+          description="Revenue stays separated by account currency."
+        />
+        <div className="metric-grid">
+          <Metric
+            label="Active licenses"
+            value={
+              stats?.licenses.reduce((s, r) => s + r.active_licenses, 0) || 0
+            }
+            sub="Current approved businesses"
+            icon={Users}
+          />
+          <Metric
+            label="Upcoming renewals"
+            value={stats?.upcoming || 0}
+            sub="Within the next 30 days"
+            icon={RefreshCw}
+          />
+          {stats?.revenue.map((r) => (
+            <Metric
+              key={r.currency}
+              label={`Monthly equivalent · ${r.currency}`}
+              value={money(
+                Math.round(Number(r.annual_revenue) / 12),
+                r.currency,
+              )}
+              sub="Trailing annual revenue / 12 · not recurring MRR"
+              icon={CreditCard}
+            />
+          ))}
+        </div>
+        <section className="panel">
+          <div className="panel-head">
+            <h3>Lifetime license revenue</h3>
+          </div>
+          {stats?.revenue.map((r) => (
+            <div className="module-row" key={r.currency}>
+              <strong>{r.currency}</strong>
+              <h2>{money(Number(r.lifetime_revenue), r.currency)}</h2>
+            </div>
+          ))}
+          {!stats?.revenue.length && (
+            <Empty
+              title="Revenue begins here"
+              text="Confirmed license payments will appear here."
+            />
+          )}
+        </section>
+      </>
+    );
+  return (
+    <>
+      <PageHead
+        title="Businesses, under your care"
+        description="Manage business profiles, catalogs, access, payments, and orders."
+      >
+        <a className="secondary" href="/api/admin/export">
+          <Download size={17} /> Export CSV
+        </a>
+      </PageHead>
+      <div className="metric-grid">
+        <Metric
+          label="Registered businesses"
+          value={businesses.length}
+          sub="Latest 1,000 accounts"
+          icon={Store}
+        />
+        <Metric
+          label="Awaiting approval"
+          value={businesses.filter((b) => b.status === "pending").length}
+          sub="Ready for your review"
+          icon={Users}
+        />
+        <Metric
+          label="Active licenses"
+          value={businesses.filter((b) => b.licensed).length}
+          sub="Access enabled"
+          icon={ShieldCheck}
+        />
+        <Metric
+          label="Expired licenses"
+          value={
+            businesses.filter((b) => b.display_status === "expired").length
+          }
+          sub="Renewal required"
+          icon={RefreshCw}
+        />
+      </div>
+      <section className="panel">
+        <div className="panel-toolbar">
+          <div className="search">
+            <Search size={18} />
+            <input
+              aria-label="Search businesses"
+              placeholder="Search business or email…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+            {[
+              "all",
+              "pending",
+              "active",
+              "approved",
+              "expired",
+              "rejected",
+              "suspended",
+            ].map((v) => (
+              <option key={v}>{v}</option>
+            ))}
+          </select>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Business</th>
+                <th>Status</th>
+                <th>License expiry</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {businesses
+                .filter(
+                  (b) =>
+                    (filter === "all" || b.display_status === filter) &&
+                    (b.business_name + " " + b.email)
+                      .toLowerCase()
+                      .includes(search.toLowerCase()),
+                )
+                .map((b) => (
+                  <tr key={b.id}>
+                    <td>
+                      <button
+                        className="text-button"
+                        disabled={busy}
+                        onClick={() => openBusiness(b)}
+                      >
+                        {b.business_name}
+                      </button>
+                      <small>{b.email}</small>
+                    </td>
+                    <td>
+                      <Badge>{b.display_status}</Badge>
+                    </td>
+                    <td>{date(b.license_expiry)}</td>
+                    <td>
+                      <div className="row-actions">
+                        {b.status === "pending" ? (
+                          <>
+                            <button
+                              className="secondary"
+                              onClick={() =>
+                                setAction({ business: b, kind: "approve" })
+                              }
+                            >
+                              Approve
+                            </button>
+                            <button
+                              className="text-button danger"
+                              onClick={() =>
+                                setAction({ business: b, kind: "reject" })
+                              }
+                            >
+                              Reject
+                            </button>
+                          </>
+                        ) : ["active", "approved"].includes(b.status) ? (
+                          <>
+                            <button
+                              className="text-button"
+                              onClick={() =>
+                                setAction({ business: b, kind: "extend" })
+                              }
+                            >
+                              Extend
+                            </button>
+                            <button
+                              className="text-button danger"
+                              onClick={() =>
+                                setAction({ business: b, kind: "suspend" })
+                              }
+                            >
+                              Suspend
+                            </button>
+                          </>
+                        ) : b.status === "revoked" ? (
+                          <button
+                            className="text-button"
+                            onClick={() =>
+                              setAction({ business: b, kind: "reactivate" })
+                            }
+                          >
+                            Reactivate
+                          </button>
+                        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {action && (
+        <Modal
+          title={`${action.kind[0].toUpperCase() + action.kind.slice(1)} account`}
+          close={() => setAction(null)}
+        >
+          <p>
+            {action.business.business_name} · {action.business.email}
+          </p>
+          <form onSubmit={execute}>
+            {action.kind === "reject" && (
+              <Field label="Reason for declining">
+                <textarea name="reason" required maxLength="500" />
+              </Field>
+            )}
+            {action.kind === "extend" && (
+              <Field label="Additional days">
+                <input
+                  name="days"
+                  type="number"
+                  min="1"
+                  max="730"
+                  defaultValue="365"
+                  required
+                />
+              </Field>
+            )}
+            {action.kind === "revoke" && (
+              <p>All current sessions will be revoked immediately.</p>
+            )}
+            {action.kind === "suspend" && (
+              <p>
+                This blocks sign-in immediately and revokes active sessions. You
+                can reactivate the business later.
+              </p>
+            )}
+            {action.kind === "reactivate" && (
+              <p>
+                Restore account access. POS access still requires a valid
+                license.
+              </p>
+            )}
+            <button className="primary full" disabled={busy}>
+              Confirm {action.kind}
+              <Check size={16} />
+            </button>
+          </form>
+        </Modal>
+      )}
+      {detail && (
+        <Modal
+          title={detail.business.business_name}
+          close={() => setDetail(null)}
+          className="admin-modal"
+        >
+          <BusinessWorkspace
+            detail={detail}
+            tab={detailTab}
+            setTab={setDetailTab}
+            refresh={refreshBusiness}
+            notify={notify}
+          />
+        </Modal>
+      )}
+    </>
+  );
+}
