@@ -18,6 +18,9 @@ UniPOS is a full-stack SaaS point-of-sale and business management platform for a
 ## Project structure
 
 - `client/` — Vite + React frontend
+- `client/src/App.jsx` — top-level authentication, routing, and workspace shell
+- `client/src/components/` — shared UI plus feature modules for account, catalog, orders, POS, and administration
+- `client/src/utils.js` — shared display helpers and navigation metadata
 - `server/` — Express API and server-side business logic
 - `scripts/` — setup, demo, reset, and helper scripts
 - `docs/` — scope, requirements, and supporting documentation
