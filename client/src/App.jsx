@@ -1,0 +1,412 @@
+import React, { useEffect, useState } from "react";
+
+import {
+  Receipt,
+  LogOut,
+  Sun,
+  Moon,
+  ArrowRight,
+  ChevronRight,
+  ShieldCheck,
+  WifiOff,
+  RefreshCw,
+  Store,
+  CreditCard,
+  Menu,
+} from "lucide-react";
+
+import { api, cache, queue } from "./storage.js";
+
+import { nav, active, money, date } from "./utils.js";
+
+import { Auth } from "./components/auth.jsx";
+
+import { Admin } from "./components/admin.jsx";
+
+import { Account } from "./components/account.jsx";
+import { Products, Promotions } from "./components/catalog.jsx";
+import { Orders } from "./components/orders.jsx";
+import { Overview, POS } from "./components/overview-pos.jsx";
+
+import { Badge, Empty, Logo } from "./components/ui.jsx";
+
+export function App() {
+  const isAdmin = location.pathname.startsWith("/superadmin");
+  const [theme, setTheme] = useState(localStorage.getItem("theme") || "light");
+  const [user, setUser] = useState(null),
+    [loading, setLoading] = useState(true),
+    [page, setPage] = useState(isAdmin ? "Businesses" : "Overview"),
+    [toast, setToast] = useState(""),
+    [online, setOnline] = useState(navigator.onLine),
+    [mobile, setMobile] = useState(false);
+  const [products, setProducts] = useState([]),
+    [promos, setPromos] = useState([]),
+    [orders, setOrders] = useState([]),
+    [businesses, setBusinesses] = useState([]),
+    [stats, setStats] = useState(null),
+    [pending, setPending] = useState([]),
+    [busy, setBusy] = useState(false);
+  const notify = (m) => {
+    setToast(m);
+    setTimeout(() => setToast(""), 5500);
+  };
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("theme", theme);
+  }, [theme]);
+  useEffect(() => {
+    const f = () => setOnline(navigator.onLine);
+    window.addEventListener("online", f);
+    window.addEventListener("offline", f);
+    return () => {
+      window.removeEventListener("online", f);
+      window.removeEventListener("offline", f);
+    };
+  }, []);
+  async function load(u = user) {
+    if (!u) return;
+    try {
+      if (isAdmin) {
+        const [b, s] = await Promise.all([
+          api("/admin/businesses"),
+          api("/admin/revenue"),
+        ]);
+        setBusinesses(b);
+        setStats(s);
+      } else {
+        const a = await api("/account");
+        setUser(a);
+        await cache.set("account", a);
+        if (active(a)) {
+          const [p, pr, o] = await Promise.all([
+            api("/products"),
+            api("/promotions"),
+            api("/orders"),
+          ]);
+          setProducts(p);
+          setPromos(pr);
+          setOrders(o);
+          await cache.set("catalog:" + a.id, { products: p, promos: pr });
+        }
+        setPending(await queue.all(a.id));
+      }
+    } catch (e) {
+      if (e.status === 401) {
+        setUser(null);
+        await cache.clear();
+      }
+      notify(e.message);
+    }
+  }
+  useEffect(() => {
+    (async () => {
+      try {
+        const u = await api(isAdmin ? "/admin/me" : "/account");
+        setUser(u);
+        await load(u);
+      } catch (e) {
+        if (e.network && !isAdmin) {
+          const u = await cache.get("account");
+          if (u && active(u)) {
+            setUser(u);
+            const c = await cache.get("catalog:" + u.id);
+            setProducts(c?.products || []);
+            setPromos(c?.promos || []);
+            setPending(await queue.all(u.id));
+          }
+        }
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, []);
+  async function sync() {
+    if (!user || isAdmin || !navigator.onLine) return;
+    setBusy(true);
+    try {
+      for (const q of await queue.all(user.id)) {
+        if (q.error) continue;
+        try {
+          const o = await api("/orders", q.payload);
+          if (o.total !== q.preview.total) {
+            await queue.put({
+              ...q,
+              error: `Synced at current prices. Server total ${money(o.total, user.currency)} differs from offline estimate ${money(q.preview.total, user.currency)}. Receipt ${o.id}. Reconcile cash.`,
+            });
+          } else await queue.remove(q.client_id);
+        } catch (e) {
+          if (e.network) break;
+          await queue.put({ ...q, error: e.message });
+        }
+      }
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    if (online && user && !isAdmin) sync();
+  }, [online, user?.id]);
+  async function logout() {
+    if (!online) {
+      notify("Connect to the internet to revoke this device session securely.");
+      return;
+    }
+    try {
+      await api(isAdmin ? "/admin/logout" : "/auth/logout", {});
+      await cache.clear();
+      setUser(null);
+      setProducts([]);
+      setPromos([]);
+      setOrders([]);
+      setPending([]);
+    } catch (e) {
+      notify(e.message);
+    }
+  }
+  const toggle = () => setTheme((t) => (t === "light" ? "dark" : "light"));
+  if (loading)
+    return (
+      <div className="loading">
+        <Logo />
+        <p>Opening your workspace…</p>
+      </div>
+    );
+  if (!user)
+    return (
+      <>
+        <button
+          className="theme-float icon-button"
+          onClick={toggle}
+          aria-label="Change theme"
+        >
+          {theme === "light" ? <Moon /> : <Sun />}
+        </button>
+        <Auth
+          admin={isAdmin}
+          onLogin={async (u) => {
+            await cache.clear();
+            setUser(u);
+            await load(u);
+          }}
+          notify={notify}
+        />
+        {toast && (
+          <div role="status" className="toast">
+            {toast}
+          </div>
+        )}
+      </>
+    );
+  const adminNav = [
+    ["Businesses", Store],
+    ["Revenue", CreditCard],
+  ];
+  return (
+    <div className="shell">
+      <aside className={"sidebar " + (mobile ? "open" : "")}>
+        <Logo />
+        <div className="workspace">
+          <div className="workspace-icon">
+            <Store size={19} />
+          </div>
+          <div>
+            <strong>
+              {isAdmin ? "Mindaura International" : user.business_name}
+            </strong>
+            <span>
+              {isAdmin ? "Super admin workspace" : "Business workspace"}
+            </span>
+          </div>
+        </div>
+        <div className="nav-caption">WORKSPACE</div>
+        <nav>
+          {(isAdmin ? adminNav : nav).map(([n, I]) => (
+            <button
+              key={n}
+              className={page === n ? "selected" : ""}
+              onClick={() => {
+                setPage(n);
+                setMobile(false);
+              }}
+            >
+              <I size={19} />
+              {n}
+              {page === n && <span className="nav-dot" />}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="help-card">
+            <ShieldCheck size={20} />
+            <strong>
+              {isAdmin ? "Owner access" : "Your business, protected"}
+            </strong>
+            <p>
+              {isAdmin
+                ? "Separate administrator session"
+                : `License ${active(user) ? "active until " + date(user.license_expiry) : "requires renewal"}`}
+            </p>
+          </div>
+          <button className="profile" onClick={logout}>
+            <span className="avatar">{user.email?.[0]?.toUpperCase()}</span>
+            <span>
+              <strong>{isAdmin ? "Administrator" : "Business owner"}</strong>
+              <small>{user.email}</small>
+            </span>
+            <LogOut size={17} />
+          </button>
+        </div>
+      </aside>
+      <main>
+        <header className="topbar">
+          <button
+            className="icon-button mobile-only"
+            onClick={() => setMobile(!mobile)}
+            aria-label="Open navigation"
+          >
+            <Menu />
+          </button>
+          <div className="breadcrumb">
+            Workspace <ChevronRight size={15} />
+            <strong>{page}</strong>
+          </div>
+          <div className="header-actions">
+            <span className={"connection " + (!online ? "offline" : "")}>
+              <i />
+              {online ? "Connected" : "Offline"}
+            </span>
+            <button
+              className="icon-button"
+              onClick={toggle}
+              aria-label="Change theme"
+            >
+              {theme === "light" ? <Moon size={19} /> : <Sun size={19} />}
+            </button>
+            <span className="avatar small">
+              {user.email?.[0]?.toUpperCase()}
+            </span>
+          </div>
+        </header>
+        <div className="content">
+          {!isAdmin && !active(user) && (
+            <div className="banner">
+              <ShieldCheck size={20} />
+              <span>
+                Approval received. Renew or purchase your annual license to open
+                the POS.
+              </span>
+              <button onClick={() => setPage("Account")}>
+                Manage license <ArrowRight size={16} />
+              </button>
+            </div>
+          )}
+          {!online && (
+            <div className="banner amber">
+              <WifiOff size={18} />
+              <span>
+                Offline cash orders are queued. Final stock, prices, and license
+                are checked when you reconnect.
+              </span>
+            </div>
+          )}
+          {pending.length > 0 && (
+            <div className="banner amber">
+              <RefreshCw size={18} />
+              <span>
+                {pending.length} offline order(s) awaiting sync or review.
+              </span>
+              <button disabled={!online || busy} onClick={sync}>
+                Sync now
+              </button>
+            </div>
+          )}
+          {isAdmin ? (
+            <Admin
+              page={page}
+              businesses={businesses}
+              stats={stats}
+              reload={load}
+              notify={notify}
+            />
+          ) : page === "Account" ? (
+            <Account user={user} notify={notify} />
+          ) : !active(user) ? (
+            <Empty
+              title="Your workspace is ready"
+              text="Activate your annual license from Account settings to start selling."
+            />
+          ) : page === "Overview" ? (
+            <Overview
+              user={user}
+              orders={orders}
+              products={products}
+              setPage={setPage}
+            />
+          ) : page === "Point of sale" ? (
+            <POS
+              user={user}
+              products={products}
+              promos={promos}
+              online={online}
+              notify={notify}
+              done={load}
+            />
+          ) : page === "Products" ? (
+            <Products
+              products={products}
+              user={user}
+              reload={load}
+              notify={notify}
+            />
+          ) : page === "Promotions" ? (
+            <Promotions
+              promos={promos}
+              user={user}
+              reload={load}
+              notify={notify}
+            />
+          ) : (
+            <Orders
+              orders={orders}
+              pending={pending}
+              user={user}
+              reload={load}
+              notify={notify}
+            />
+          )}
+        </div>
+        <footer>
+          UniPOS <span>Made for the way you work.</span>
+          <span>{new Date().getFullYear()} · Mindaura International</span>
+        </footer>
+      </main>
+      {toast && (
+        <div role="status" className="toast">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function Legal() {
+  const privacy = location.pathname === "/privacy";
+  return (
+    <div className="legal">
+      <Logo />
+      <h1>{privacy ? "Privacy Policy" : "Terms of Service"}</h1>
+      <p>
+        The client must supply the final{" "}
+        {privacy ? "privacy policy" : "terms of service"} before production
+        registration is enabled.
+      </p>
+      <p>
+        This development package includes a placeholder only. Annual module
+        downgrades do not generate refunds.
+      </p>
+      <a href="/">Return to UniPOS</a>
+    </div>
+  );
+}
+export default App;
