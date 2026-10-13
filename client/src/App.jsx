@@ -164,6 +164,15 @@ export function App() {
       notify(e.message);
     }
   }
+  async function requestLogout() {
+    if (
+      !window.confirm(
+        "Are you sure you want to log out of your UniPOS account?",
+      )
+    )
+      return;
+    await logout();
+  }
   const toggle = () => setTheme((t) => (t === "light" ? "dark" : "light"));
   if (loading)
     return (
@@ -248,7 +257,7 @@ export function App() {
                 : `License ${active(user) ? "active until " + date(user.license_expiry) : "requires renewal"}`}
             </p>
           </div>
-          <button className="profile" onClick={logout}>
+          <button className="profile" onClick={requestLogout}>
             <span className="avatar">{user.email?.[0]?.toUpperCase()}</span>
             <span>
               <strong>{isAdmin ? "Administrator" : "Business owner"}</strong>
