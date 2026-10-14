@@ -9,6 +9,7 @@ import {
   Users,
   CreditCard,
   Download,
+  Trash2,
 } from "lucide-react";
 import { money, date } from "../utils.js";
 import { api } from "../storage.js";
@@ -48,6 +49,26 @@ export function Admin({ page, businesses, stats, reload, notify }) {
       setRequestBusy(false);
     }
   }
+  async function deleteFeatureRequest(request) {
+    if (
+      !window.confirm(
+        `Permanently remove the feature request "${request.title}"?`,
+      )
+    )
+      return;
+    setRequestBusy(true);
+    try {
+      await api("/admin/feature-requests/" + request.id, {}, "DELETE");
+      setFeatureRequests((current) =>
+        current.filter((entry) => entry.id !== request.id),
+      );
+      notify("Feature request removed");
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setRequestBusy(false);
+    }
+  }
   async function openBusiness(business) {
     setBusy(true);
     try {
@@ -71,14 +92,27 @@ export function Admin({ page, businesses, stats, reload, notify }) {
     setBusy(true);
     const f = Object.fromEntries(new FormData(e.target));
     try {
-      await api("/admin/businesses/" + action.business.id + "/action", {
-        action: action.kind,
-        reason: f.reason || "",
-        days: Number(f.days || 365),
-      });
+      if (action.kind === "delete") {
+        await api(
+          "/admin/businesses/" + action.business.id,
+          { confirm_business_name: f.confirm_business_name },
+          "DELETE",
+        );
+        setDetail(null);
+      } else {
+        await api("/admin/businesses/" + action.business.id + "/action", {
+          action: action.kind,
+          reason: f.reason || "",
+          days: Number(f.days || 365),
+        });
+      }
       setAction(null);
-      notify("Business account updated");
-      reload();
+      notify(
+        action.kind === "delete"
+          ? "Business and its platform records permanently deleted"
+          : "Business account updated",
+      );
+      await reload();
     } catch (e) {
       notify(e.message);
     } finally {
@@ -203,6 +237,14 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                             Save review <Check size={15} />
                           </button>
                         </form>
+                        <button
+                          className="text-button danger"
+                          type="button"
+                          disabled={requestBusy}
+                          onClick={() => deleteFeatureRequest(request)}
+                        >
+                          <Trash2 size={14} /> Remove request
+                        </button>
                       </td>
                     </tr>
                   ))}
@@ -346,7 +388,33 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                           </>
                         ) : ["active", "approved"].includes(b.status) ? (
                           <>
+                            {!b.has_password && (
+                              <button
+                                className="text-button"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  try {
+                                    notify(
+                                      (
+                                        await api(
+                                          `/admin/businesses/${b.id}/password-link`,
+                                          {},
+                                        )
+                                      ).message,
+                                    );
+                                  } catch (error) {
+                                    notify(error.message);
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                              >
+                                Send setup link
+                              </button>
+                            )}
                             <button
+                              disabled={busy}
                               className="text-button"
                               onClick={() =>
                                 setAction({ business: b, kind: "extend" })
@@ -355,6 +423,7 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                               Extend
                             </button>
                             <button
+                              disabled={busy}
                               className="text-button danger"
                               onClick={() =>
                                 setAction({ business: b, kind: "suspend" })
@@ -365,6 +434,7 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                           </>
                         ) : b.status === "revoked" ? (
                           <button
+                            disabled={busy}
                             className="text-button"
                             onClick={() =>
                               setAction({ business: b, kind: "reactivate" })
@@ -373,6 +443,15 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                             Reactivate
                           </button>
                         ) : null}
+                        <button
+                          className="text-button danger"
+                          disabled={busy}
+                          onClick={() =>
+                            setAction({ business: b, kind: "delete" })
+                          }
+                        >
+                          <Trash2 size={14} /> Delete permanently
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -383,7 +462,11 @@ export function Admin({ page, businesses, stats, reload, notify }) {
       </section>
       {action && (
         <Modal
-          title={`${action.kind[0].toUpperCase() + action.kind.slice(1)} account`}
+          title={
+            action.kind === "delete"
+              ? "Permanently delete account"
+              : `${action.kind[0].toUpperCase() + action.kind.slice(1)} account`
+          }
           close={() => setAction(null)}
         >
           <p>
@@ -421,6 +504,25 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                 Restore account access. POS access still requires a valid
                 license.
               </p>
+            )}
+            {action.kind === "delete" && (
+              <>
+                <p>
+                  This permanently deletes the business account, products,
+                  orders, license payment records, and related platform data.
+                  This cannot be undone. External Stripe records and the admin
+                  audit log are retained.
+                </p>
+                <Field
+                  label={`Type "${action.business.business_name}" to confirm`}
+                >
+                  <input
+                    name="confirm_business_name"
+                    required
+                    autoComplete="off"
+                  />
+                </Field>
+              </>
             )}
             <button className="primary full" disabled={busy}>
               Confirm {action.kind}
