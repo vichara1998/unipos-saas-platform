@@ -33,10 +33,15 @@ export function Auth({ admin, onLogin, notify }) {
         notify(r.message);
         setMode("login");
       } else if (mode === "password") {
+        if (f.password !== f.confirm_password) {
+          notify("Passwords do not match");
+          return;
+        }
         notify(
           (
             await api("/auth/password", {
               password: f.password,
+              confirm_password: f.confirm_password,
               token: location.hash.slice(1),
               purpose: action,
             })
@@ -263,19 +268,41 @@ export function Auth({ admin, onLogin, notify }) {
                 </label>
               </>
             )}
-            {["login", "password"].includes(mode) && (
+            {mode === "login" && (
               <Field label="Password">
                 <input
                   name="password"
                   type="password"
                   required
-                  minLength={mode === "password" ? 12 : 1}
+                  minLength="1"
                   maxLength="72"
-                  autoComplete={
-                    mode === "password" ? "new-password" : "current-password"
-                  }
+                  autoComplete="current-password"
                 />
               </Field>
+            )}
+            {mode === "password" && (
+              <>
+                <Field label="Create password">
+                  <input
+                    name="password"
+                    type="password"
+                    required
+                    minLength="12"
+                    maxLength="72"
+                    autoComplete="new-password"
+                  />
+                </Field>
+                <Field label="Confirm password">
+                  <input
+                    name="confirm_password"
+                    type="password"
+                    required
+                    minLength="12"
+                    maxLength="72"
+                    autoComplete="new-password"
+                  />
+                </Field>
+              </>
             )}
             <button
               className="primary full"
