@@ -82,6 +82,11 @@ export function totals(items, promo) {
   return { subtotal, discount_amount: discount, total: subtotal - discount };
 }
 export function publicUser(u) {
+  const serverTime = Date.now();
+  const expiry = new Date(u.license_expiry).getTime();
+  const licenseRemainingMs = Number.isFinite(expiry)
+    ? Math.max(0, expiry - serverTime)
+    : 0;
   return {
     id: u.id,
     email: u.email,
@@ -89,8 +94,10 @@ export function publicUser(u) {
     currency: u.currency,
     status: u.status,
     license_expiry: u.license_expiry,
+    server_time: new Date(serverTime).toISOString(),
+    license_remaining_ms: licenseRemainingMs,
     module_keys: u.module_keys,
-    licensed: licensed(u),
+    licensed: u.status === "active" && licenseRemainingMs > 0,
   };
 }
 export const fail = (status, message) => {
