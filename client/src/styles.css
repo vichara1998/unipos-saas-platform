@@ -1529,6 +1529,41 @@ dd {
   align-items: center;
   gap: 14px;
 }
+.admin-business-actions {
+  display: grid;
+  min-width: 225px;
+  grid-template-columns: repeat(2, minmax(95px, 1fr));
+  align-items: stretch;
+  gap: 7px;
+}
+.admin-business-actions > button {
+  display: inline-flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  font-size: 11px;
+  text-align: center;
+  white-space: nowrap;
+}
+.admin-business-actions > button:hover {
+  background: var(--hover);
+}
+.admin-business-actions > button.danger {
+  border-color: #c3605860;
+}
+.admin-business-actions > button.danger:hover {
+  background: #c3605812;
+}
+.admin-business-actions > button:last-child {
+  grid-column: 1 / -1;
+}
 .row-actions .secondary {
   padding: 7px 10px;
   font-size: 10px;
