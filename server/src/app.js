@@ -458,7 +458,10 @@ export function createApp(db, options = {}) {
     "/api/features/:moduleKey",
     account,
     asyncRoute(async (req, res) => {
-      const moduleKey = z.string().regex(/^[a-z][a-z0-9_]{1,79}$/).parse(req.params.moduleKey);
+      const moduleKey = z
+        .string()
+        .regex(/^[a-z][a-z0-9_]{1,79}$/)
+        .parse(req.params.moduleKey);
       const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body);
       const { rows } = await db.query(
         "SELECT module_key,access_type,published FROM module_definitions WHERE module_key=$1",
@@ -491,13 +494,20 @@ export function createApp(db, options = {}) {
                   module.enabled,
               )
             )
-              fail(409, `Enable the ${dependency.requires_module_key} module first`);
+              fail(
+                409,
+                `Enable the ${dependency.requires_module_key} module first`,
+              );
           await c.query(
             `INSERT INTO business_modules(user_id,module_key,enabled,source,activated_at,deactivated_at)
              VALUES($1,$2,true,$3,now(),NULL)
              ON CONFLICT(user_id,module_key) DO UPDATE
              SET enabled=true,source=excluded.source,activated_at=now(),deactivated_at=NULL`,
-            [req.user.id, moduleKey, definition.access_type === "paid" ? "license" : "plan"],
+            [
+              req.user.id,
+              moduleKey,
+              definition.access_type === "paid" ? "license" : "plan",
+            ],
           );
         } else {
           await c.query(
