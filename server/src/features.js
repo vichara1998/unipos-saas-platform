@@ -3,7 +3,11 @@ import { fail } from "./domain.js";
 async function reconcileLegacyModules(db, user) {
   await db.query(
     `INSERT INTO business_category_assignments(user_id,category_key)
-     VALUES($1,'retail') ON CONFLICT(user_id,category_key) DO NOTHING`,
+     SELECT $1,'retail'
+     WHERE NOT EXISTS (
+       SELECT 1 FROM business_category_assignments WHERE user_id=$1
+     )
+     ON CONFLICT(user_id,category_key) DO NOTHING`,
     [user.id],
   );
   await db.query(
@@ -18,7 +22,7 @@ async function reconcileLegacyModules(db, user) {
 
 export async function businessFeatures(db, user) {
   await reconcileLegacyModules(db, user);
-  const [{ rows: categories }, { rows: modules }] = await Promise.all([
+  const [{ rows: categories }, { rows: availableCategories }, { rows: modules }] = await Promise.all([
     db.query(
       `SELECT c.category_key,c.name,c.description
        FROM business_category_assignments a
@@ -27,8 +31,16 @@ export async function businessFeatures(db, user) {
       [user.id],
     ),
     db.query(
+      `SELECT category_key,name,description
+       FROM business_categories WHERE enabled=true ORDER BY name`,
+    ),
+    db.query(
       `SELECT d.module_key,d.version,d.name,d.description,d.access_type,
-              d.published,bm.enabled,bm.settings,ml.expires_at,
+              d.published,d.config_schema,bm.enabled,bm.settings,ml.expires_at,
+              ARRAY(
+                SELECT r.category_key FROM module_category_recommendations r
+                WHERE r.module_key=d.module_key ORDER BY r.category_key
+              ) AS recommended_for,
               COALESCE(array_agg(dep.requires_module_key)
                 FILTER (WHERE dep.requires_module_key IS NOT NULL),ARRAY[]::text[]) AS dependencies
        FROM module_definitions d
@@ -62,7 +74,11 @@ export async function businessFeatures(db, user) {
     );
   };
   for (const [key, feature] of features) feature.enabled = isEnabled(key);
-  return { categories, modules: [...features.values()] };
+  return {
+    categories,
+    availableCategories,
+    modules: [...features.values()],
+  };
 }
 
 export function requireFeature(db, moduleKey) {
