@@ -413,6 +413,11 @@ export function createApp(db, options = {}) {
           token: z.string().regex(/^[a-f0-9]{64}$/),
           purpose: z.literal("activate"),
           password,
+          confirm_password: password,
+        })
+        .refine((body) => body.password === body.confirm_password, {
+          message: "Passwords do not match",
+          path: ["confirm_password"],
         })
         .parse(req.body);
       const ph = await bcrypt.hash(b.password, 12);
@@ -1681,14 +1686,24 @@ export function createApp(db, options = {}) {
             "UPDATE users SET status=CASE WHEN license_expiry>now() THEN 'active' ELSE 'approved' END WHERE id=$1",
             [id],
           );
-          const token = await oneTimeToken(c, u, "activate");
-          await mail(
-            c,
-            u.email,
-            "Welcome to UniPOS",
-            `<p>Your business has been approved.</p><p><a href="${url}/?action=activate#${token}">Activate your account and set your password</a></p><p>This link expires in 24 hours. If it expires, contact the UniPOS administrator to request a new setup link.</p>`,
-            "registration",
-          );
+          if (u.password_hash) {
+            await mail(
+              c,
+              u.email,
+              "Your UniPOS business is approved",
+              `<p>Your business has been approved. Sign in using your existing password.</p>`,
+              "registration",
+            );
+          } else {
+            const token = await oneTimeToken(c, u, "activate");
+            await mail(
+              c,
+              u.email,
+              "Welcome to UniPOS",
+              `<p>Your business has been approved.</p><p><a href="${url}/?action=activate#${token}">Activate your account and set your password</a></p><p>This link expires in 24 hours. If it expires, contact the UniPOS administrator to request a new setup link.</p>`,
+              "registration",
+            );
+          }
         }
         if (b.action === "reject") {
           if (!b.reason.trim()) fail(400, "Please provide a rejection reason");
