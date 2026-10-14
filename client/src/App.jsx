@@ -13,6 +13,7 @@ import {
   Store,
   CreditCard,
   Menu,
+  ListChecks,
 } from "lucide-react";
 
 import { api, cache, queue } from "./storage.js";
@@ -211,6 +212,7 @@ export function App() {
   const adminNav = [
     ["Businesses", Store],
     ["Revenue", CreditCard],
+    ["Feature requests", ListChecks],
   ];
   return (
     <div className="shell">
