@@ -125,6 +125,90 @@ test("Modular schema seeds registry and backfills existing accounts idempotently
     1,
   );
 });
+test("Public industry options include hotel and restaurant recommendations", async () => {
+  const options = await request(app).get("/api/industry-options");
+  assert.equal(options.status, 200);
+  assert.ok(
+    options.body.categories.some(
+      (category) => category.category_key === "hotel",
+    ),
+  );
+  assert.ok(
+    options.body.recommendations.some(
+      (module) =>
+        module.module_key === "hotel" &&
+        module.recommended_for.includes("hotel") &&
+        module.published === false,
+    ),
+  );
+  assert.ok(
+    options.body.recommendations.some(
+      (module) =>
+        module.module_key === "restaurant" &&
+        module.recommended_for.includes("restaurant") &&
+        module.published === false,
+    ),
+  );
+  assert.equal(
+    options.body.recommendations.some(
+      (module) =>
+        module.module_key === "multi_location" &&
+        module.recommended_for.some((category) =>
+          ["hotel", "travel"].includes(category),
+        ),
+    ),
+    false,
+  );
+});
+test("Registration defaults legacy clients to retail and validates selected requests", async () => {
+  assert.equal(
+    (
+      await mutation(request(app), "/api/auth/register", {
+        email: "mismatch@shop.example",
+        business_name: "Mismatched request",
+        currency: "LKR",
+        category_keys: ["hotel"],
+        requested_module_keys: ["grocery_tools"],
+        terms: true,
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await db.query("SELECT id FROM users WHERE email=$1", [
+        "mismatch@shop.example",
+      ])
+    ).rowCount,
+    0,
+  );
+  assert.equal(
+    (
+      await mutation(request(app), "/api/auth/register", {
+        email: "legacy@shop.example",
+        business_name: "Legacy signup",
+        currency: "LKR",
+        terms: true,
+      })
+    ).status,
+    202,
+  );
+  const legacyUser = (
+    await db.query("SELECT id FROM users WHERE email=$1", [
+      "legacy@shop.example",
+    ])
+  ).rows[0];
+  assert.equal(
+    (
+      await db.query(
+        "SELECT category_key FROM business_category_assignments WHERE user_id=$1",
+        [legacyUser.id],
+      )
+    ).rows[0].category_key,
+    "retail",
+  );
+  await db.query("DELETE FROM users WHERE id=$1", [legacyUser.id]);
+});
 test("Anonymous users cannot access POS or admin; business token cannot enter admin", async () => {
   assert.equal((await request(app).get("/api/products")).status, 401);
   assert.equal((await request(app).get("/api/admin/businesses")).status, 401);
@@ -210,7 +294,7 @@ test("Owners manage only their categories and retain at least one assignment", a
     );
   }
 });
-test("Module activation requires publication and a current entitlement", async () => {
+test("Owners request category features instead of activating modules", async () => {
   assert.equal(
     (
       await mutation(
@@ -220,47 +304,67 @@ test("Module activation requires publication and a current entitlement", async (
         "put",
       )
     ).status,
-    404,
+    403,
   );
   assert.equal(
     (await mutation(owner, "/api/features/retail", { enabled: false }, "put"))
       .status,
-    409,
+    403,
   );
-  await db.query(
-    "INSERT INTO module_definitions(module_key,name,description,access_type,published) VALUES('test_premium','Test premium','Test entitlement','paid',true)",
+  await mutation(
+    owner,
+    "/api/account/categories",
+    { categories: ["grocery"] },
+    "put",
   );
-  const activation = () =>
-    mutation(owner, "/api/features/test_premium", { enabled: true }, "put");
-  assert.equal((await activation()).status, 402);
-  await db.query(
-    "INSERT INTO module_licenses(user_id,module,expires_at) VALUES($1,'test_premium',$2)",
-    [id1, new Date(Date.now() + 86400000)],
-  );
-  const enabled = await activation();
-  assert.equal(enabled.status, 200);
-  assert.equal(
-    enabled.body.modules.find((module) => module.module_key === "test_premium")
-      .enabled,
-    true,
-  );
-  assert.equal(
-    (
-      await mutation(
-        owner,
-        "/api/features/test_premium",
-        { enabled: false },
-        "put",
-      )
-    ).status,
-    200,
-  );
-  const retained = await db.query(
-    "SELECT enabled,deactivated_at FROM business_modules WHERE user_id=$1 AND module_key='test_premium'",
-    [id1],
-  );
-  assert.equal(retained.rows[0].enabled, false);
-  assert.ok(retained.rows[0].deactivated_at);
+  try {
+    const created = await mutation(owner, "/api/feature-requests", {
+      category_key: "grocery",
+      module_key: "grocery_tools",
+      description: "Need expiry tracking and weighing scales.",
+    });
+    assert.equal(created.status, 201);
+    const requests = await owner.get("/api/feature-requests");
+    assert.equal(requests.status, 200);
+    assert.equal(requests.body[0].module_key, "grocery_tools");
+    assert.equal(requests.body[0].status, "pending");
+    assert.equal((await other.get("/api/feature-requests")).body.length, 0);
+    assert.equal((await owner.get("/api/admin/feature-requests")).status, 401);
+    const adminQueue = await administrator.get("/api/admin/feature-requests");
+    assert.equal(adminQueue.status, 200);
+    const queued = adminQueue.body.find(
+      (entry) => entry.id === created.body.id,
+    );
+    assert.equal(queued.email, "owner@one.example");
+    assert.equal(
+      (
+        await mutation(
+          administrator,
+          `/api/admin/feature-requests/${created.body.id}`,
+          { status: "reviewing", admin_note: "Reviewing operational scope." },
+          "put",
+        )
+      ).status,
+      200,
+    );
+    assert.equal(
+      (await owner.get("/api/feature-requests")).body[0].status,
+      "reviewing",
+    );
+    const duplicate = await mutation(owner, "/api/feature-requests", {
+      category_key: "grocery",
+      module_key: "grocery_tools",
+    });
+    assert.equal(duplicate.body.id, created.body.id);
+    assert.equal((await owner.get("/api/feature-requests")).body.length, 1);
+  } finally {
+    await mutation(
+      owner,
+      "/api/account/categories",
+      { categories: ["retail"] },
+      "put",
+    );
+  }
 });
 test("Super Admin views business categories and enabled module assignments", async () => {
   const list = await administrator.get("/api/admin/businesses");
@@ -538,12 +642,41 @@ test("Admin approval creates hashed single-use activation link; password change 
     email: "new@shop.example",
     business_name: "New store",
     currency: "USD",
+    category_keys: ["hotel", "restaurant"],
+    requested_module_keys: ["hotel", "restaurant"],
     terms: true,
   });
   assert.equal(r.status, 202);
   const u = (
     await db.query("SELECT * FROM users WHERE email=$1", ["new@shop.example"])
   ).rows[0];
+  const categories = await db.query(
+    "SELECT category_key FROM business_category_assignments WHERE user_id=$1 ORDER BY category_key",
+    [u.id],
+  );
+  assert.deepEqual(
+    categories.rows.map((category) => category.category_key),
+    ["hotel", "restaurant"],
+  );
+  const selectedRequests = await db.query(
+    "SELECT module_key,status FROM feature_requests WHERE user_id=$1 ORDER BY module_key",
+    [u.id],
+  );
+  assert.deepEqual(
+    selectedRequests.rows.map((feature) => [
+      feature.module_key,
+      feature.status,
+    ]),
+    [
+      ["hotel", "pending"],
+      ["restaurant", "pending"],
+    ],
+  );
+  const adminQueue = await administrator.get("/api/admin/feature-requests");
+  assert.equal(
+    adminQueue.body.filter((feature) => feature.user_id === u.id).length,
+    2,
+  );
   assert.equal(
     (
       await mutation(request(app), "/api/auth/login", {
