@@ -1233,6 +1233,70 @@ dd {
   padding: 16px 22px;
   margin: 0;
 }
+.feature-section {
+  margin-bottom: 22px;
+}
+.feature-section > .panel-head > div {
+  max-width: 720px;
+}
+.feature-section > .panel-head .subtle {
+  margin: 7px 0 0;
+  line-height: 1.5;
+}
+.category-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  padding: 0 22px 20px;
+}
+.category-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.category-option input {
+  width: auto;
+  margin-top: 2px;
+  accent-color: var(--green);
+}
+.category-option span {
+  display: grid;
+  gap: 4px;
+}
+.category-option strong {
+  font-size: 12px;
+}
+.category-option small,
+.feature-meta {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.feature-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 0 22px 20px;
+}
+.feature-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.feature-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 22px;
+  color: var(--muted);
+}
 .banner {
   display: flex;
   align-items: center;
