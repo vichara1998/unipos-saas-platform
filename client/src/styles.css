@@ -2208,46 +2208,85 @@ footer > span:last-child {
   }
 }
 @media print {
+  @page {
+    size: 80mm 200mm;
+    margin: 0;
+  }
   body * {
     visibility: hidden;
+  }
+  body.printing-receipt #root *:not(:has(#receipt-print)):not(#receipt-print *) {
+    display: none !important;
   }
   #receipt-print,
   #receipt-print * {
     visibility: visible;
   }
-  #receipt-print {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 76mm;
-    border: 0;
-    color: #000;
-    background: #fff;
-    padding: 8mm;
+  body.printing-receipt,
+  body.printing-receipt #root {
+    width: 80mm !important;
+    min-width: 0 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
   }
-  .overlay {
-    position: absolute;
-    display: block;
-    background: transparent;
-    backdrop-filter: none;
+  body.printing-receipt .shell {
+    min-height: 0 !important;
   }
-  .modal {
-    max-height: none;
-    overflow: visible;
-    border: 0;
-    box-shadow: none;
+  body.printing-receipt .overlay {
+    position: fixed !important;
+    inset: 0 auto auto 0 !important;
+    display: block !important;
+    width: 80mm !important;
+    height: auto !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #fff !important;
+    backdrop-filter: none !important;
   }
-  .receipt-paper .logo {
+  body.printing-receipt .modal {
+    position: static !important;
+    width: 80mm !important;
+    max-width: none !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+  body.printing-receipt .modal-head,
+  body.printing-receipt #receipt-print ~ button {
+    display: none !important;
+  }
+  body.printing-receipt #receipt-print {
+    position: static !important;
+    width: 80mm !important;
+    margin: 0 !important;
+    padding: 4mm !important;
+    border: 0 !important;
+    color: #000 !important;
+    background: #fff !important;
+    font-size: 10pt !important;
+    line-height: 1.35 !important;
+    overflow-wrap: anywhere;
+  }
+  body.printing-receipt #receipt-print .logo {
+    justify-content: center;
     transform: none;
-    font-size: 15px;
+    margin: 0 0 4mm;
+    font-size: 15pt;
   }
-  .receipt-paper .logo img {
+  body.printing-receipt #receipt-print .logo img {
     width: 28px;
     height: 28px;
   }
-  #receipt-print strong,
-  #receipt-print p,
-  #receipt-print span {
+  body.printing-receipt #receipt-print strong,
+  body.printing-receipt #receipt-print p,
+  body.printing-receipt #receipt-print span {
     color: #000 !important;
   }
 }
