@@ -22,7 +22,11 @@ async function reconcileLegacyModules(db, user) {
 
 export async function businessFeatures(db, user) {
   await reconcileLegacyModules(db, user);
-  const [{ rows: categories }, { rows: availableCategories }, { rows: modules }] = await Promise.all([
+  const [
+    { rows: categories },
+    { rows: availableCategories },
+    { rows: modules },
+  ] = await Promise.all([
     db.query(
       `SELECT c.category_key,c.name,c.description
        FROM business_category_assignments a
