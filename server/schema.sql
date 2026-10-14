@@ -16,7 +16,18 @@ CREATE INDEX IF NOT EXISTS orders_tenant ON orders(user_id,timestamp);
 CREATE TABLE IF NOT EXISTS license_payments (id uuid PRIMARY KEY, user_id uuid REFERENCES users(id) NOT NULL, stripe_payment_id text UNIQUE NOT NULL, amount integer NOT NULL, module text NOT NULL, paid_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS module_licenses (user_id uuid REFERENCES users(id), module text NOT NULL, expires_at timestamptz NOT NULL, PRIMARY KEY(user_id,module));
 CREATE TABLE IF NOT EXISTS webhook_events (id text PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now());
-CREATE TABLE IF NOT EXISTS mail_outbox (id uuid PRIMARY KEY, recipient text NOT NULL, subject text NOT NULL, html text NOT NULL, sent_at timestamptz, attempts integer NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS mail_outbox (id uuid PRIMARY KEY, recipient text NOT NULL, subject text NOT NULL, html text NOT NULL, message_type text NOT NULL DEFAULT 'other' CHECK(message_type IN ('registration','other')), sent_at timestamptz, attempts integer NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE mail_outbox ADD COLUMN IF NOT EXISTS message_type text NOT NULL DEFAULT 'other' CHECK(message_type IN ('registration','other'));
+UPDATE mail_outbox
+SET message_type='registration'
+WHERE sent_at IS NULL AND message_type='other'
+  AND subject IN (
+   'New UniPOS approval request',
+   'Welcome to UniPOS',
+   'Your UniPOS application',
+   'Set your UniPOS password',
+   'Your UniPOS account email was updated'
+  );
 CREATE TABLE IF NOT EXISTS reminder_log (user_id uuid REFERENCES users(id), expiry text NOT NULL, days integer NOT NULL, PRIMARY KEY(user_id,expiry,days));
 CREATE TABLE IF NOT EXISTS audit_log (id uuid PRIMARY KEY, actor_id uuid NOT NULL, action text NOT NULL, target_id uuid, created_at timestamptz NOT NULL DEFAULT now());
 
