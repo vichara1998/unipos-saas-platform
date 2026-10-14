@@ -134,6 +134,16 @@ test("Anonymous users cannot access POS or admin; business token cannot enter ad
 test("Feature registry preserves legacy retail access and denies disabled modules", async () => {
   const registry = await owner.get("/api/features");
   assert.equal(registry.status, 200);
+  assert.ok(
+    registry.body.availableCategories.some(
+      (category) => category.category_key === "hotel",
+    ),
+  );
+  assert.ok(
+    registry.body.availableCategories.some(
+      (category) => category.category_key === "restaurant",
+    ),
+  );
   assert.deepEqual(
     registry.body.categories.map((category) => category.category_key),
     ["retail"],
@@ -162,6 +172,113 @@ test("Feature registry preserves legacy retail access and denies disabled module
       [id1],
     );
   }
+});
+test("Owners manage only their categories and retain at least one assignment", async () => {
+  try {
+    const updated = await mutation(
+      owner,
+      "/api/account/categories",
+      { categories: ["grocery", "restaurant"] },
+      "put",
+    );
+    assert.equal(updated.status, 200);
+    assert.deepEqual(
+      updated.body.categories.map((category) => category.category_key),
+      ["grocery", "restaurant"],
+    );
+    assert.equal(
+      (await other.get("/api/features")).body.categories[0].category_key,
+      "retail",
+    );
+    assert.equal(
+      (
+        await mutation(
+          owner,
+          "/api/account/categories",
+          { categories: [] },
+          "put",
+        )
+      ).status,
+      400,
+    );
+  } finally {
+    await mutation(
+      owner,
+      "/api/account/categories",
+      { categories: ["retail"] },
+      "put",
+    );
+  }
+});
+test("Module activation requires publication and a current entitlement", async () => {
+  assert.equal(
+    (
+      await mutation(
+        owner,
+        "/api/features/restaurant",
+        { enabled: true },
+        "put",
+      )
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await mutation(
+        owner,
+        "/api/features/retail",
+        { enabled: false },
+        "put",
+      )
+    ).status,
+    409,
+  );
+  await db.query(
+    "INSERT INTO module_definitions(module_key,name,description,access_type,published) VALUES('test_premium','Test premium','Test entitlement','paid',true)",
+  );
+  const activation = () =>
+    mutation(owner, "/api/features/test_premium", { enabled: true }, "put");
+  assert.equal((await activation()).status, 402);
+  await db.query(
+    "INSERT INTO module_licenses(user_id,module,expires_at) VALUES($1,'test_premium',$2)",
+    [id1, new Date(Date.now() + 86400000)],
+  );
+  const enabled = await activation();
+  assert.equal(enabled.status, 200);
+  assert.equal(
+    enabled.body.modules.find((module) => module.module_key === "test_premium")
+      .enabled,
+    true,
+  );
+  assert.equal(
+    (
+      await mutation(
+        owner,
+        "/api/features/test_premium",
+        { enabled: false },
+        "put",
+      )
+    ).status,
+    200,
+  );
+  const retained = await db.query(
+    "SELECT enabled,deactivated_at FROM business_modules WHERE user_id=$1 AND module_key='test_premium'",
+    [id1],
+  );
+  assert.equal(retained.rows[0].enabled, false);
+  assert.ok(retained.rows[0].deactivated_at);
+});
+test("Super Admin views business categories and enabled module assignments", async () => {
+  const list = await administrator.get("/api/admin/businesses");
+  assert.equal(list.status, 200);
+  const business = list.body.find((entry) => entry.id === id1);
+  assert.deepEqual(business.category_keys, ["retail"]);
+  assert.deepEqual(business.enabled_module_keys, ["retail"]);
+  const workspace = await administrator.get(
+    `/api/admin/businesses/${id1}/workspace`,
+  );
+  assert.deepEqual(workspace.body.business.category_keys, ["retail"]);
+  assert.deepEqual(workspace.body.business.enabled_module_keys, ["retail"]);
 });
 test("Super admin can manage tenant profile, products, promotions, and reversible access", async () => {
   const businessId = randomUUID();
