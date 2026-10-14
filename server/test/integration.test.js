@@ -1263,7 +1263,11 @@ test("Expiry blocks existing sessions across devices but permits license renewal
   ]);
   assert.equal((await other.get("/api/products")).status, 402);
   assert.equal((await other.get("/api/orders")).status, 402);
-  assert.equal((await other.get("/api/account")).status, 200);
+  const expiredAccount = await other.get("/api/account");
+  assert.equal(expiredAccount.status, 200);
+  assert.equal(expiredAccount.body.licensed, false);
+  assert.equal(expiredAccount.body.license_remaining_ms, 0);
+  assert.ok(Number.isFinite(Date.parse(expiredAccount.body.server_time)));
   await db.query("UPDATE users SET license_expiry=$1 WHERE id=$2", [
     new Date(Date.now() + 86400000),
     id2,
