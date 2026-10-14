@@ -18,6 +18,14 @@ const id1 = randomUUID(),
 function mutation(agent, path, body, method = "post") {
   return agent[method](path).set("Origin", origin).send(body);
 }
+async function ensureProductCategory(agent, name) {
+  const categories = await agent.get("/api/product-categories");
+  if (!categories.body.includes(name))
+    assert.equal(
+      (await mutation(agent, "/api/product-categories", { name })).status,
+      201,
+    );
+}
 
 before(async () => {
   process.env.JWT_SECRET = randomBytes(48).toString("hex");
@@ -700,6 +708,7 @@ test("Approved restaurant module creates shared POS kitchen tickets per table", 
     const table = (await owner.get("/api/restaurant/tables")).body[0];
     tableId = table.id;
     assert.equal((await other.get("/api/restaurant/tables")).status, 403);
+    await ensureProductCategory(owner, "Menu");
     const product = await mutation(owner, "/api/products", {
       name: "Kitchen test meal",
       category: "Menu",
@@ -1062,6 +1071,7 @@ test("Origin check rejects cross-site state changes", async () => {
   );
 });
 test("Product ownership and parameterized SQL resist tenant escape and injection", async () => {
+  await ensureProductCategory(owner, "Pantry");
   const p = await mutation(owner, "/api/products", {
     name: "Tea'); DROP TABLE users; --",
     category: "Pantry",
@@ -1085,7 +1095,66 @@ test("Product ownership and parameterized SQL resist tenant escape and injection
   assert.equal((await owner.get("/api/products")).body[0].name, p.body.name);
   assert.equal((await db.query("SELECT count(*) FROM users")).rows[0].count, 2);
 });
+test("Product categories can be managed and cannot be removed while assigned", async () => {
+  assert.deepEqual((await other.get("/api/product-categories")).body, []);
+  const created = await mutation(owner, "/api/product-categories", {
+    name: "Seasonal",
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.name, "Seasonal");
+  assert.equal(
+    (
+      await mutation(owner, "/api/product-categories", {
+        name: "seasonal",
+      })
+    ).status,
+    409,
+  );
+  assert.ok(
+    (await owner.get("/api/product-categories")).body.includes("Seasonal"),
+  );
+  const product = await mutation(owner, "/api/products", {
+    name: "Seasonal tea",
+    category: "Seasonal",
+    price: 100,
+    stock: 2,
+  });
+  assert.equal(product.status, 201);
+  assert.equal(
+    (await mutation(owner, "/api/product-categories/Seasonal", {}, "delete"))
+      .status,
+    409,
+  );
+  const moved = await mutation(owner, "/api/product-categories", {
+    name: "Clearance",
+  });
+  assert.equal(moved.status, 201);
+  assert.equal(
+    (
+      await mutation(
+        owner,
+        `/api/products/${product.body.id}`,
+        { ...product.body, category: moved.body.name },
+        "put",
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await mutation(owner, "/api/product-categories/Seasonal", {}, "delete"))
+      .status,
+    200,
+  );
+  assert.equal(
+    (await mutation(other, "/api/product-categories/Clearance", {}, "delete"))
+      .status,
+    404,
+  );
+  await db.query("DELETE FROM products WHERE id=$1", [product.body.id]);
+  await mutation(owner, "/api/product-categories/Clearance", {}, "delete");
+});
 test("Server ignores forged totals, applies promotions and prevents duplicate stock deduction", async () => {
+  await ensureProductCategory(owner, "Pantry");
   const p = (
     await mutation(owner, "/api/products", {
       name: "Coffee",
@@ -1155,6 +1224,7 @@ test("Server ignores forged totals, applies promotions and prevents duplicate st
   );
 });
 test("Orders reject insufficient cash and duplicate items without modifying stock", async () => {
+  await ensureProductCategory(owner, "Bakery");
   const p = (
     await mutation(owner, "/api/products", {
       name: "Cake",
@@ -1579,6 +1649,7 @@ test("Card order remains pending until signed payment; expiry releases stock exa
     ).status,
     200,
   );
+  await ensureProductCategory(agent, "Other");
   const p = (
     await mutation(agent, "/api/products", {
       name: "Card item",
