@@ -140,14 +140,59 @@ export function Orders({ orders, pending, user, reload, notify }) {
 
 export function ReceiptModal({ order: o, user, close }) {
   function printReceipt() {
-    const body = document.body;
-    body.classList.add("printing-receipt");
-    window.addEventListener(
-      "afterprint",
-      () => body.classList.remove("printing-receipt"),
-      { once: true },
-    );
-    window.print();
+    const receipt = document.getElementById("receipt-print");
+    if (!receipt) throw new Error("Receipt content is not available to print");
+    const printWindow = window.open("", "_blank", "width=420,height=650");
+    if (!printWindow) {
+      window.alert("Allow pop-ups for this site to print the receipt.");
+      return;
+    }
+    printWindow.addEventListener("afterprint", () => printWindow.close(), {
+      once: true,
+    });
+    printWindow.document.open();
+    printWindow.document.write(`<!doctype html>
+      <html>
+        <head>
+          <meta charset="utf-8">
+          <base href="${window.location.origin}/">
+          <title>Receipt</title>
+          <style>
+            @page { size: 80mm auto; margin: 0; }
+            * { box-sizing: border-box; }
+            html, body { width: 80mm; margin: 0; padding: 0; }
+            body { color: #000; background: #fff; font: 10pt/1.35 Arial, sans-serif; }
+            .receipt-paper { width: 80mm; padding: 4mm; overflow-wrap: anywhere; }
+            .logo { display: flex; align-items: center; justify-content: center; gap: 7px; margin: 0 0 4mm; font-size: 15pt; font-weight: 700; }
+            .logo img { width: 28px; height: 28px; }
+            .logo small { display: block; font-size: 6pt; letter-spacing: 1px; }
+            h3, p { margin: 0 0 3mm; text-align: center; }
+            p { font-size: 9pt; line-height: 1.5; }
+            .receipt-line { display: flex; justify-content: space-between; gap: 3mm; margin: 3mm 0; }
+            .receipt-line > :first-child { min-width: 0; }
+            .receipt-total { margin: 5mm 0; font-size: 13pt; }
+            hr { border: 0; border-top: 1px dashed #777; margin: 4mm 0; }
+          </style>
+        </head>
+        <body>${receipt.outerHTML}</body>
+      </html>`);
+    printWindow.document.close();
+    const images = Array.from(printWindow.document.images);
+    Promise.all(
+      images.map((image) =>
+        image.complete
+          ? Promise.resolve()
+          : new Promise((resolve) => {
+              image.addEventListener("load", resolve, { once: true });
+              image.addEventListener("error", resolve, { once: true });
+            }),
+      ),
+    ).then(() => {
+      printWindow.requestAnimationFrame(() => {
+        printWindow.focus();
+        printWindow.print();
+      });
+    });
   }
   return (
     <Modal title="Order receipt" close={close}>
