@@ -18,7 +18,16 @@ import {
 
 import { api, cache, queue } from "./storage.js";
 
-import { nav, navForFeatures, active, money, date, moduleManifest } from "./utils.js";
+import {
+  nav,
+  navForFeatures,
+  active,
+  money,
+  licenseRemaining,
+  persistLicenseRemaining,
+  syncLicenseClock,
+  moduleManifest,
+} from "./utils.js";
 
 import { Auth } from "./components/auth.jsx";
 
@@ -56,6 +65,22 @@ function AdditionalModuleManagement({ moduleKey, feature }) {
   );
 }
 
+function savedWorkspacePage(user, isAdmin, availableFeatures) {
+  const defaultPage = isAdmin ? "Businesses" : "Overview";
+  const key = `unipos:last-page:${isAdmin ? "admin" : user.id}`;
+  const savedPage = localStorage.getItem(key);
+  const availablePages = isAdmin
+    ? ["Businesses", "Revenue", "Feature requests"]
+    : [
+        ...nav.map(([name]) => name),
+        ...availableFeatures
+          .filter((feature) => feature.enabled)
+          .map((feature) => moduleManifest[feature.module_key]?.page)
+          .filter(Boolean),
+      ];
+  return availablePages.includes(savedPage) ? savedPage : defaultPage;
+}
+
 export function App() {
   const isAdmin = location.pathname.startsWith("/superadmin");
   const [theme, setTheme] = useState(localStorage.getItem("theme") || "light");
@@ -73,7 +98,24 @@ export function App() {
     [pending, setPending] = useState([]),
     [busy, setBusy] = useState(false);
   const [features, setFeatures] = useState([]);
+  const [pageReady, setPageReady] = useState(false);
+  const [, tickLicense] = useState(0);
   const [restaurantTable, setRestaurantTable] = useState(null);
+  useEffect(() => {
+    const timer = setInterval(() => tickLicense((tick) => tick + 1), 60000);
+    return () => clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    if (!user || isAdmin) return;
+    const persist = () => persistLicenseRemaining(user);
+    persist();
+    const timer = setInterval(persist, 1000);
+    window.addEventListener("pagehide", persist);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("pagehide", persist);
+    };
+  }, [isAdmin, user?.id, user?.license_remaining_ms, user?.license_clock_started_at]);
   const notify = (m) => {
     setToast(m);
     setTimeout(() => setToast(""), 5500);
@@ -82,6 +124,13 @@ export function App() {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("theme", theme);
   }, [theme]);
+  useEffect(() => {
+    if (!pageReady || !user) return;
+    localStorage.setItem(
+      `unipos:last-page:${isAdmin ? "admin" : user.id}`,
+      page,
+    );
+  }, [isAdmin, page, pageReady, user?.id]);
   useEffect(() => {
     const f = () => setOnline(navigator.onLine);
     window.addEventListener("online", f);
@@ -101,11 +150,15 @@ export function App() {
         ]);
         setBusinesses(b);
         setStats(s);
+        return [];
       } else {
-        const a = await api("/account");
+        const a = syncLicenseClock(await api("/account"));
         setUser(a);
         setFeatures([]);
-        await cache.set("account", a);
+        const cachedAccount = { ...a };
+        delete cachedAccount.license_clock_started_at;
+        await cache.set("account", cachedAccount);
+        let loadedFeatures = [];
         if (active(a)) {
           const [p, pr, o, f] = await Promise.all([
             api("/products"),
@@ -117,9 +170,11 @@ export function App() {
           setPromos(pr);
           setOrders(o);
           setFeatures(f.modules);
+          loadedFeatures = f.modules;
           await cache.set("catalog:" + a.id, { products: p, promos: pr });
         }
         setPending(await queue.all(a.id));
+        return loadedFeatures;
       }
     } catch (e) {
       if (e.status === 401) {
@@ -127,17 +182,22 @@ export function App() {
         await cache.clear();
       }
       notify(e.message);
+      return [];
     }
   }
   useEffect(() => {
     (async () => {
       try {
-        const u = await api(isAdmin ? "/admin/me" : "/account");
+        const response = await api(isAdmin ? "/admin/me" : "/account");
+        const u = isAdmin ? response : syncLicenseClock(response);
         setUser(u);
-        await load(u);
+        const availableFeatures = await load(u);
+        setPage(savedWorkspacePage(u, isAdmin, availableFeatures));
+        setPageReady(true);
       } catch (e) {
         if (e.network && !isAdmin) {
-          const u = await cache.get("account");
+          const cached = await cache.get("account");
+          const u = cached ? syncLicenseClock(cached, true) : null;
           if (u && active(u)) {
             setUser(u);
             setFeatures([]);
@@ -145,6 +205,8 @@ export function App() {
             setProducts(c?.products || []);
             setPromos(c?.promos || []);
             setPending(await queue.all(u.id));
+            setPage(savedWorkspacePage(u, false, []));
+            setPageReady(true);
           }
         }
       } finally {
@@ -203,6 +265,7 @@ export function App() {
       await api(isAdmin ? "/admin/logout" : "/auth/logout", {});
       await cache.clear();
       setUser(null);
+      setPageReady(false);
       setProducts([]);
       setPromos([]);
       setOrders([]);
@@ -244,8 +307,12 @@ export function App() {
           onLogin={async (u) => {
             await cache.clear();
             setFeatures([]);
-            setUser(u);
-            await load(u);
+            const account = isAdmin ? u : syncLicenseClock(u);
+            setUser(account);
+            setPageReady(false);
+            const availableFeatures = await load(account);
+            setPage(savedWorkspacePage(account, isAdmin, availableFeatures));
+            setPageReady(true);
           }}
           notify={notify}
         />
@@ -342,7 +409,9 @@ export function App() {
             <p>
               {isAdmin
                 ? "Separate administrator session"
-                : `License ${active(user) ? "active until " + date(user.license_expiry) : "requires renewal"}`}
+                : active(user)
+                  ? `License ${licenseRemaining(user)}`
+                  : "License requires renewal"}
             </p>
           </div>
           <button className="profile" onClick={requestLogout}>
