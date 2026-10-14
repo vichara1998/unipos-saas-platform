@@ -207,7 +207,8 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                       </button>
                       <small>{b.email}</small>
                       <small>
-                        Categories: {b.category_keys?.join(", ") || "Not selected"}
+                        Categories:{" "}
+                        {b.category_keys?.join(", ") || "Not selected"}
                       </small>
                       <small>
                         Modules: {b.enabled_module_keys?.join(", ") || "None"}
