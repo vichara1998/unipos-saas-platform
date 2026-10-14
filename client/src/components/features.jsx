@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Check, Layers, RefreshCw, ShieldCheck } from "lucide-react";
 import { api } from "../storage.js";
+import { moduleManifest } from "../utils.js";
 import { Badge, Empty, PageHead } from "./ui.jsx";
 
 const requestStatus = (request) => {
@@ -10,7 +11,7 @@ const requestStatus = (request) => {
   return "Request admin review";
 };
 
-export function FeatureManagement({ notify }) {
+export function FeatureManagement({ notify, onFeaturesChange, openModule }) {
   const [data, setData] = useState(null);
   const [selected, setSelected] = useState([]);
   const [requestCategory, setRequestCategory] = useState("");
@@ -21,6 +22,7 @@ export function FeatureManagement({ notify }) {
   async function load() {
     const result = await api("/features");
     setData(result);
+    onFeaturesChange?.(result.modules);
     setSelected(result.categories.map((category) => category.category_key));
     setRequestCategory(
       (current) => current || result.categories[0]?.category_key || "",
@@ -186,7 +188,9 @@ export function FeatureManagement({ notify }) {
                 const awaitingReview = ["pending", "reviewing"].includes(
                   request?.status,
                 );
-                const alreadyApproved = request?.status === "approved";
+                const waitingForRelease =
+                  request?.status === "approved" && !assignment?.enabled;
+                const modulePage = moduleManifest[module.module_key]?.page;
                 return (
                   <div className="module-row" key={module.module_key}>
                     <div>
@@ -204,17 +208,24 @@ export function FeatureManagement({ notify }) {
                         {request && <Badge>{request.status}</Badge>}
                       </div>
                     </div>
-                    {!isCore && (
+                    {assignment?.enabled && modulePage ? (
+                      <button
+                        className="primary"
+                        onClick={() => openModule?.(modulePage)}
+                      >
+                        Manage {module.name.toLowerCase()}
+                      </button>
+                    ) : !isCore ? (
                       <button
                         className="secondary"
-                        disabled={busy || awaitingReview || alreadyApproved}
+                        disabled={busy || awaitingReview || waitingForRelease}
                         onClick={() => requestModule(module)}
                       >
                         {request
                           ? requestStatus(request)
                           : "Request admin review"}
                       </button>
-                    )}
+                    ) : null}
                   </div>
                 );
               })
