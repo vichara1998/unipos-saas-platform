@@ -69,6 +69,24 @@ CREATE TABLE IF NOT EXISTS business_modules (
  PRIMARY KEY(user_id,module_key)
 );
 CREATE INDEX IF NOT EXISTS business_modules_enabled ON business_modules(user_id,module_key) WHERE enabled=true;
+CREATE TABLE IF NOT EXISTS feature_requests (
+ id uuid PRIMARY KEY,
+ user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ category_key text NOT NULL REFERENCES business_categories(category_key),
+ module_key text REFERENCES module_definitions(module_key),
+ title text NOT NULL,
+ description text NOT NULL DEFAULT '',
+ status text NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','reviewing','approved','rejected')),
+ admin_note text,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ reviewed_by uuid REFERENCES admin_users(id),
+ reviewed_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS feature_requests_tenant ON feature_requests(user_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS feature_requests_admin ON feature_requests(status,created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS feature_requests_open_module ON feature_requests(user_id,module_key)
+ WHERE module_key IS NOT NULL AND status IN ('pending','reviewing');
 
 INSERT INTO business_categories(category_key,name,description) VALUES
  ('grocery','Grocery and supermarket','Grocery, convenience, and supermarket businesses.'),
@@ -90,7 +108,13 @@ INSERT INTO module_definitions(module_key,version,name,description,access_type,p
  ('restaurant','1.0.0','Restaurant','Restaurant and kitchen workflows are not yet delivered.','paid',false),
  ('salon','1.0.0','Salon and services','Appointments and salon service workflows are not yet delivered.','paid',false),
  ('multi_location','1.0.0','Multiple locations','Branch management is not yet delivered.','paid',false),
- ('extra_users','1.0.0','Additional users','Employee accounts and invitations are not yet delivered.','paid',false)
+ ('extra_users','1.0.0','Additional users','Employee accounts and invitations are not yet delivered.','paid',false),
+ ('grocery_tools','1.0.0','Grocery operations','Barcode and scale workflows, expiry tracking, supplier purchasing, and bulk pricing are not yet delivered.','paid',false),
+ ('hotel','1.0.0','Hotel operations','Room availability, reservations, guest stays, check-in/out, and housekeeping are not yet delivered.','paid',false),
+ ('travel','1.0.0','Travel operations','Tour packages, itineraries, booking documents, deposits, and installments are not yet delivered.','paid',false),
+ ('pharmacy','1.0.0','Pharmacy controls','Medicine batches, expiry alerts, prescription workflows, and recalls are not yet delivered.','paid',false),
+ ('repair','1.0.0','Repair services','Service jobs, estimates, repair status, and service history are not yet delivered.','paid',false),
+ ('fitness','1.0.0','Fitness memberships','Memberships, attendance, class schedules, and renewals are not yet delivered.','paid',false)
 ON CONFLICT(module_key) DO NOTHING;
 
 INSERT INTO module_category_recommendations(module_key,category_key) VALUES
@@ -101,9 +125,16 @@ INSERT INTO module_category_recommendations(module_key,category_key) VALUES
  ('retail','apparel'),
  ('restaurant','restaurant'),
  ('salon','salon'),
- ('multi_location','hotel'),
- ('multi_location','travel')
+ ('grocery_tools','grocery'),
+ ('hotel','hotel'),
+ ('travel','travel'),
+ ('pharmacy','pharmacy'),
+ ('repair','repair'),
+ ('fitness','fitness')
 ON CONFLICT(module_key,category_key) DO NOTHING;
+
+DELETE FROM module_category_recommendations
+WHERE module_key='multi_location' AND category_key IN ('hotel','travel');
 
 INSERT INTO business_category_assignments(user_id,category_key)
 SELECT id,'retail' FROM users
