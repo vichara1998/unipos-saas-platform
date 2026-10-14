@@ -8,6 +8,14 @@ import {
   Settings,
   Hotel,
   Utensils,
+  Plane,
+  Pill,
+  Wrench,
+  Dumbbell,
+  Sparkles,
+  Users,
+  Store,
+  MapPin,
 } from "lucide-react";
 export const nav = [
   ["Overview", LayoutDashboard],
@@ -21,13 +29,35 @@ export const nav = [
 export const moduleManifest = {
   hotel: { page: "Hotel", label: "Hotel", icon: Hotel },
   restaurant: { page: "Restaurant", label: "Restaurant", icon: Utensils },
+  travel: { page: "Travel", label: "Travel", icon: Plane },
+  pharmacy: { page: "Pharmacy", label: "Pharmacy", icon: Pill },
+  repair: { page: "Repair", label: "Repair", icon: Wrench },
+  fitness: { page: "Fitness", label: "Fitness", icon: Dumbbell },
+  grocery_tools: {
+    page: "Grocery operations",
+    label: "Grocery operations",
+    icon: Store,
+  },
+  salon: { page: "Salon", label: "Salon", icon: Sparkles },
+  extra_users: { page: "Additional users", label: "Additional users", icon: Users },
+  multi_location: {
+    page: "Multiple locations",
+    label: "Multiple locations",
+    icon: MapPin,
+  },
 };
 export const navForFeatures = (features = []) => {
   const featureIndex = nav.findIndex(([name]) => name === "Features");
+  const seen = new Set();
   const enabled = features
     .filter((feature) => feature.enabled)
     .map((feature) => moduleManifest[feature.module_key])
-    .filter(Boolean);
+    .filter(Boolean)
+    .filter((module) => {
+      if (seen.has(module.label)) return false;
+      seen.add(module.label);
+      return true;
+    });
   return [
     ...nav.slice(0, featureIndex),
     ...enabled.map((module) => [module.label, module.icon]),
