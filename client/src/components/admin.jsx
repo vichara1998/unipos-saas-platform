@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Search,
   Plus,
@@ -21,7 +21,33 @@ export function Admin({ page, businesses, stats, reload, notify }) {
     [detail, setDetail] = useState(null),
     [detailTab, setDetailTab] = useState("Profile"),
     [action, setAction] = useState(null),
+    [featureRequests, setFeatureRequests] = useState([]),
+    [requestBusy, setRequestBusy] = useState(false),
     [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (page !== "Feature requests") return;
+    api("/admin/feature-requests")
+      .then(setFeatureRequests)
+      .catch((error) => notify(error.message));
+  }, [page]);
+  async function reviewFeatureRequest(e, request) {
+    e.preventDefault();
+    setRequestBusy(true);
+    const form = Object.fromEntries(new FormData(e.currentTarget));
+    try {
+      await api(
+        "/admin/feature-requests/" + request.id,
+        { status: form.status, admin_note: form.admin_note },
+        "PUT",
+      );
+      setFeatureRequests(await api("/admin/feature-requests"));
+      notify("Feature request reviewed");
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setRequestBusy(false);
+    }
+  }
   async function openBusiness(business) {
     setBusy(true);
     try {
@@ -108,6 +134,85 @@ export function Admin({ page, businesses, stats, reload, notify }) {
             <Empty
               title="Revenue begins here"
               text="Confirmed license payments will appear here."
+            />
+          )}
+        </section>
+      </>
+    );
+  if (page === "Feature requests")
+    return (
+      <>
+        <PageHead
+          title="Feature requests"
+          description="Review category-specific requests from businesses. Approval does not publish or activate unfinished workflows."
+        />
+        <section className="panel">
+          {featureRequests.length ? (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Business</th>
+                    <th>Requested feature</th>
+                    <th>Status</th>
+                    <th>Review</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {featureRequests.map((request) => (
+                    <tr key={request.id}>
+                      <td>
+                        <strong>{request.business_name}</strong>
+                        <small>{request.email}</small>
+                        <small>{request.category_name}</small>
+                        <small>{date(request.created_at)}</small>
+                      </td>
+                      <td>
+                        <strong>{request.title}</strong>
+                        {request.module_name && (
+                          <small>Module: {request.module_name}</small>
+                        )}
+                        {request.description && (
+                          <small>{request.description}</small>
+                        )}
+                      </td>
+                      <td>
+                        <Badge>{request.status}</Badge>
+                      </td>
+                      <td>
+                        <form
+                          className="request-review"
+                          onSubmit={(event) =>
+                            reviewFeatureRequest(event, request)
+                          }
+                        >
+                          <select name="status" defaultValue={request.status}>
+                            <option value="pending">Pending</option>
+                            <option value="reviewing">Reviewing</option>
+                            <option value="approved">Approved</option>
+                            <option value="rejected">Rejected</option>
+                          </select>
+                          <textarea
+                            name="admin_note"
+                            defaultValue={request.admin_note || ""}
+                            placeholder="Note for the business"
+                            maxLength="1000"
+                            rows="2"
+                          />
+                          <button className="secondary" disabled={requestBusy}>
+                            Save review <Check size={15} />
+                          </button>
+                        </form>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <Empty
+              title="No feature requests yet"
+              text="Requests submitted during registration or from the business workspace will appear here."
             />
           )}
         </section>
