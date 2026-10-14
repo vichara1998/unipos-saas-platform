@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { money } from "../utils.js";
 import { api } from "../storage.js";
-import { Badge, Field, PageHead, ProductArt } from "./ui.jsx";
+import { Badge, Empty, Field, Modal, PageHead, ProductArt } from "./ui.jsx";
 
 export function Products({ products, user, reload, notify }) {
   const [edit, setEdit] = useState(null),
