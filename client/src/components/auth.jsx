@@ -6,33 +6,18 @@ import { Field, Logo } from "./ui.jsx";
 export function Auth({ admin, onLogin, notify }) {
   const action = new URLSearchParams(location.search).get("action");
   const [mode, setMode] = useState(
-      action === "reset" || action === "activate" ? "password" : "login",
+      action === "activate" ? "password" : "login",
     ),
     [busy, setBusy] = useState(false),
     [industryOptions, setIndustryOptions] = useState(null),
     [selectedCategories, setSelectedCategories] = useState([]),
     [requestedModules, setRequestedModules] = useState([]);
   useEffect(() => {
-    if (admin || mode !== "register") return;
-    let cancelled = false;
+    if (mode !== "register" || admin || industryOptions) return;
     api("/industry-options")
-      .then((options) => {
-        if (!cancelled) setIndustryOptions(options);
-      })
-      .catch((error) => {
-        if (!cancelled) notify(error.message);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [admin, mode]);
-  const recommendedModules = (industryOptions?.recommendations || []).filter(
-    (module) =>
-      module.access_type === "paid" &&
-      module.recommended_for.some((category) =>
-        selectedCategories.includes(category),
-      ),
-  );
+      .then(setIndustryOptions)
+      .catch((error) => notify(error.message));
+  }, [admin, industryOptions, mode, notify]);
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -42,15 +27,11 @@ export function Auth({ admin, onLogin, notify }) {
         const r = await api("/auth/register", {
           ...f,
           category_keys: selectedCategories,
-          requested_module_keys: requestedModules.filter((key) =>
-            recommendedModules.some((module) => module.module_key === key),
-          ),
+          requested_module_keys: requestedModules,
           terms: f.terms === "on",
         });
         notify(r.message);
         setMode("login");
-      } else if (mode === "forgot") {
-        notify((await api("/auth/forgot", { email: f.email })).message);
       } else if (mode === "password") {
         notify(
           (
@@ -117,17 +98,15 @@ export function Auth({ admin, onLogin, notify }) {
           <h2>
             {mode === "register"
               ? "Let’s meet your business"
-              : mode === "forgot"
-                ? "Reset your password"
-                : mode === "password"
-                  ? "Set your password"
-                  : admin
-                    ? "Administrator sign in"
-                    : "Welcome back"}
+              : mode === "password"
+                ? "Set your password"
+                : admin
+                  ? "Administrator sign in"
+                  : "Welcome back"}
           </h2>
           <p>
             {mode === "register"
-              ? "Access begins with approval from our team."
+              ? "After approval, use the activation link emailed to you to set your password, then sign in."
               : mode === "password"
                 ? "Choose a password with at least 12 characters."
                 : "Sign in to pick up where you left off."}
@@ -163,77 +142,111 @@ export function Auth({ admin, onLogin, notify }) {
                 </Field>
                 <section className="registration-options">
                   <div>
-                    <h3>What kind of business do you run?</h3>
+                    <h3>Business categories</h3>
                     <p>
-                      Select all that apply. You can request additional features
-                      for these categories.
+                      Select all categories that describe your business. This
+                      helps us recommend relevant POS features.
                     </p>
-                  </div>
-                  {!industryOptions ? (
-                    <p className="subtle">Loading business categories…</p>
-                  ) : (
-                    <div className="category-picker">
-                      {industryOptions.categories.map((category) => (
-                        <label
-                          className="category-option"
-                          key={category.category_key}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={selectedCategories.includes(
-                              category.category_key,
-                            )}
-                            onChange={(event) =>
-                              setSelectedCategories((current) =>
-                                event.target.checked
-                                  ? [...current, category.category_key]
-                                  : current.filter(
+                    {!industryOptions ? (
+                      <p>Loading business categories…</p>
+                    ) : (
+                      <div className="category-picker">
+                        {industryOptions.categories.map((category) => (
+                          <label
+                            className="category-option"
+                            key={category.category_key}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={selectedCategories.includes(
+                                category.category_key,
+                              )}
+                              onChange={(event) => {
+                                const nextCategories = event.target.checked
+                                  ? [
+                                      ...selectedCategories,
+                                      category.category_key,
+                                    ]
+                                  : selectedCategories.filter(
                                       (key) => key !== category.category_key,
-                                    ),
-                              )
-                            }
-                          />
-                          <span>
-                            <strong>{category.name}</strong>
-                            <small>{category.description}</small>
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  )}
-                  {selectedCategories.length > 0 && (
+                                    );
+                                setSelectedCategories(nextCategories);
+                                const relevantModuleKeys =
+                                  industryOptions.recommendations
+                                    .filter((module) =>
+                                      module.recommended_for.some((key) =>
+                                        nextCategories.includes(key),
+                                      ),
+                                    )
+                                    .map((module) => module.module_key);
+                                setRequestedModules((current) =>
+                                  current.filter((key) =>
+                                    relevantModuleKeys.includes(key),
+                                  ),
+                                );
+                              }}
+                            />
+                            <span>
+                              <strong>{category.name}</strong>
+                              <small>{category.description}</small>
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  {industryOptions && selectedCategories.length > 0 && (
                     <div className="signup-feature-requests">
-                      <h3>Request recommended features</h3>
-                      <p>
-                        These requests go to the platform admin. Unreleased
-                        workflows are not enabled by submitting a request.
-                      </p>
-                      {recommendedModules.map((module) => (
-                        <label
-                          className="signup-module-option"
-                          key={module.module_key}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={requestedModules.includes(
-                              module.module_key,
+                      <div>
+                        <h3>Relevant POS features</h3>
+                        <p>
+                          Choose features to request. Unreleased workflows
+                          require development before they can be activated.
+                        </p>
+                      </div>
+                      {industryOptions.recommendations
+                        .filter((module) =>
+                          module.recommended_for.some((key) =>
+                            selectedCategories.includes(key),
+                          ),
+                        )
+                        .map((module) => (
+                          <label
+                            className="signup-module-option"
+                            key={module.module_key}
+                          >
+                            {module.access_type === "core" ? (
+                              <span aria-hidden="true">✓</span>
+                            ) : (
+                              <input
+                                type="checkbox"
+                                checked={requestedModules.includes(
+                                  module.module_key,
+                                )}
+                                onChange={(event) =>
+                                  setRequestedModules((current) =>
+                                    event.target.checked
+                                      ? [...current, module.module_key]
+                                      : current.filter(
+                                          (key) => key !== module.module_key,
+                                        ),
+                                  )
+                                }
+                              />
                             )}
-                            onChange={(event) =>
-                              setRequestedModules((current) =>
-                                event.target.checked
-                                  ? [...current, module.module_key]
-                                  : current.filter(
-                                      (key) => key !== module.module_key,
-                                    ),
-                              )
-                            }
-                          />
-                          <span>
-                            <strong>{module.name}</strong>
-                            <small>{module.description}</small>
-                          </span>
-                        </label>
-                      ))}
+                            <span>
+                              <strong>
+                                {module.name}
+                                {module.access_type === "core"
+                                  ? " · Included"
+                                  : module.published
+                                    ? " · Available after admin approval"
+                                    : " · Not released yet"}
+                              </strong>
+                              <small>{module.description}</small>
+                            </span>
+                          </label>
+                        ))}
                     </div>
                   )}
                 </section>
@@ -276,11 +289,9 @@ export function Auth({ admin, onLogin, notify }) {
                 ? "Please wait…"
                 : mode === "register"
                   ? "Request access"
-                  : mode === "forgot"
-                    ? "Send reset link"
-                    : mode === "password"
-                      ? "Save password"
-                      : "Sign in"}
+                  : mode === "password"
+                    ? "Save password"
+                    : "Sign in"}
               <ArrowRight size={18} />
             </button>
           </form>
@@ -294,11 +305,6 @@ export function Auth({ admin, onLogin, notify }) {
                 {mode === "register"
                   ? "Already have an account? Sign in"
                   : "New here? Request an account"}
-              </button>
-              <button
-                onClick={() => setMode(mode === "forgot" ? "login" : "forgot")}
-              >
-                {mode === "forgot" ? "Back to sign in" : "Forgot password?"}
               </button>
             </div>
           )}
