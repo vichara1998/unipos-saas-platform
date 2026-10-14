@@ -79,11 +79,89 @@ before(async () => {
 after(async () => {
   await pg.close();
 });
+test("Modular schema seeds registry and backfills existing accounts idempotently", async () => {
+  const usersBefore = await db.query("SELECT count(*) FROM users");
+  const schema = await readFile(
+    new URL("../schema.sql", import.meta.url),
+    "utf8",
+  );
+  await pg.exec(schema);
+  assert.equal(
+    (await db.query("SELECT count(*) FROM users")).rows[0].count,
+    usersBefore.rows[0].count,
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT category_key FROM business_category_assignments WHERE user_id=$1",
+        [id1],
+      )
+    ).rows[0].category_key,
+    "retail",
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT enabled FROM business_modules WHERE user_id=$1 AND module_key='retail'",
+        [id1],
+      )
+    ).rows[0].enabled,
+    true,
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT published FROM module_definitions WHERE module_key='restaurant'",
+      )
+    ).rows[0].published,
+    false,
+  );
+  assert.equal(
+    (
+      await db.query("SELECT count(*) FROM business_modules WHERE user_id=$1", [
+        id1,
+      ])
+    ).rows[0].count,
+    1,
+  );
+});
 test("Anonymous users cannot access POS or admin; business token cannot enter admin", async () => {
   assert.equal((await request(app).get("/api/products")).status, 401);
   assert.equal((await request(app).get("/api/admin/businesses")).status, 401);
   assert.equal((await owner.get("/api/admin/businesses")).status, 401);
   assert.equal((await administrator.get("/api/products")).status, 401);
+});
+test("Feature registry preserves legacy retail access and denies disabled modules", async () => {
+  const registry = await owner.get("/api/features");
+  assert.equal(registry.status, 200);
+  assert.deepEqual(
+    registry.body.categories.map((category) => category.category_key),
+    ["retail"],
+  );
+  assert.equal(
+    registry.body.modules.find((module) => module.module_key === "retail")
+      .enabled,
+    true,
+  );
+  assert.equal((await owner.get("/api/products")).status, 200);
+  await db.query(
+    "UPDATE business_modules SET enabled=false WHERE user_id=$1 AND module_key='retail'",
+    [id1],
+  );
+  try {
+    assert.equal((await owner.get("/api/products")).status, 403);
+    assert.equal(
+      (await owner.get("/api/features")).body.modules.find(
+        (m) => m.module_key === "retail",
+      ).enabled,
+      false,
+    );
+  } finally {
+    await db.query(
+      "UPDATE business_modules SET enabled=true WHERE user_id=$1 AND module_key='retail'",
+      [id1],
+    );
+  }
 });
 test("Super admin can manage tenant profile, products, promotions, and reversible access", async () => {
   const businessId = randomUUID();
