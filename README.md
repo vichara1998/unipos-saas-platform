@@ -59,7 +59,7 @@ For setup details, login recovery, PostgreSQL workflows, and production guidance
 
 ## Email delivery with Brevo
 
-UniPOS sends email only for new business registration: the admin approval notification, approval or rejection notice, and the approved business's password setup link. The local development server uses the SMTP settings from `.env` too; local mode only disables live payments. To send these emails using Brevo's free email service, create a Brevo account, verify a sender address or domain, then obtain the SMTP login and SMTP key from Brevo's SMTP settings (the SMTP key is not the API key).
+UniPOS sends email only for new business registration: the admin approval notification, approval or rejection notice, and the approved business's password setup link. Businesses create and confirm their password after opening the activation link in the approval email. The local development server uses the SMTP settings from `.env` too; local mode only disables live payments. To send these emails using Brevo's free email service, create a Brevo account, verify a sender address or domain, then obtain the SMTP login and SMTP key from Brevo's SMTP settings (the SMTP key is not the API key).
 
 Configure the backend environment:
 
