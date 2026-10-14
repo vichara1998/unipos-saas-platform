@@ -1,8 +1,9 @@
 import React, { useState } from "react";
-import { Receipt, RefreshCw, Printer, Mail } from "lucide-react";
+import { Receipt, RefreshCw, Printer } from "lucide-react";
 import { money } from "../utils.js";
 import { api } from "../storage.js";
-import { Badge, Empty, Field, Modal, PageHead } from "./ui.jsx";
+import { Badge, Empty, Modal, PageHead } from "./ui.jsx";
+import { Logo } from "./ui.jsx";
 
 export function Orders({ orders, pending, user, reload, notify }) {
   const [receipt, setReceipt] = useState(null);
@@ -131,15 +132,13 @@ export function Orders({ orders, pending, user, reload, notify }) {
           order={receipt}
           user={user}
           close={() => setReceipt(null)}
-          notify={notify}
         />
       )}
     </>
   );
 }
 
-export function ReceiptModal({ order: o, user, close, notify }) {
-  const [to, setTo] = useState("");
+export function ReceiptModal({ order: o, user, close }) {
   return (
     <Modal title="Order receipt" close={close}>
       <div className="receipt-paper" id="receipt-print">
@@ -185,34 +184,6 @@ export function ReceiptModal({ order: o, user, close, notify }) {
       <button className="secondary full" onClick={() => window.print()}>
         <Printer size={17} /> Print receipt
       </button>
-      {o.status === "paid" && (
-        <form
-          className="email-receipt"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            try {
-              notify(
-                (await api("/orders/" + o.id + "/receipt", { email: to }))
-                  .message,
-              );
-            } catch (e) {
-              notify(e.message);
-            }
-          }}
-        >
-          <input
-            type="email"
-            aria-label="Receipt email"
-            placeholder="Customer email"
-            required
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-          />
-          <button className="primary" aria-label="Email receipt">
-            <Mail size={18} />
-          </button>
-        </form>
-      )}
     </Modal>
   );
 }
