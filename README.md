@@ -1,4 +1,8 @@
-"# UniPOS SaaS Platform
+"<h1 align="center">
+  <span style="background: linear-gradient(90deg, #ff4d4d, #ff8a00, #ffd166, #7ae582, #4dabf7, #845ef7); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; color: transparent;">
+    UniPOS SaaS Platform
+  </span>
+</h1>
 
 <div align="center">
   <img src="https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react" alt="React" />
