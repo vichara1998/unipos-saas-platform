@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Check, ArrowRight, ShieldCheck } from "lucide-react";
 import { api } from "../storage.js";
 import { Field, Logo } from "./ui.jsx";
@@ -8,7 +8,31 @@ export function Auth({ admin, onLogin, notify }) {
   const [mode, setMode] = useState(
       action === "reset" || action === "activate" ? "password" : "login",
     ),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [industryOptions, setIndustryOptions] = useState(null),
+    [selectedCategories, setSelectedCategories] = useState([]),
+    [requestedModules, setRequestedModules] = useState([]);
+  useEffect(() => {
+    if (admin || mode !== "register") return;
+    let cancelled = false;
+    api("/industry-options")
+      .then((options) => {
+        if (!cancelled) setIndustryOptions(options);
+      })
+      .catch((error) => {
+        if (!cancelled) notify(error.message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [admin, mode]);
+  const recommendedModules = (industryOptions?.recommendations || []).filter(
+    (module) =>
+      module.access_type === "paid" &&
+      module.recommended_for.some((category) =>
+        selectedCategories.includes(category),
+      ),
+  );
   const submit = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -17,6 +41,10 @@ export function Auth({ admin, onLogin, notify }) {
       if (mode === "register") {
         const r = await api("/auth/register", {
           ...f,
+          category_keys: selectedCategories,
+          requested_module_keys: requestedModules.filter((key) =>
+            recommendedModules.some((module) => module.module_key === key),
+          ),
           terms: f.terms === "on",
         });
         notify(r.message);
@@ -79,7 +107,9 @@ export function Auth({ admin, onLogin, notify }) {
         </div>
         <small>Mindaura International · UniPOS</small>
       </section>
-      <section className="auth-form">
+      <section
+        className={`auth-form ${mode === "register" ? "register-mode" : ""}`}
+      >
         <div className="auth-card">
           <span className="eyebrow">
             {admin ? "OWNER WORKSPACE" : "WELCOME TO UNIPOS"}
@@ -131,6 +161,82 @@ export function Auth({ admin, onLogin, notify }) {
                     <option value="USD">US Dollar (USD)</option>
                   </select>
                 </Field>
+                <section className="registration-options">
+                  <div>
+                    <h3>What kind of business do you run?</h3>
+                    <p>
+                      Select all that apply. You can request additional features
+                      for these categories.
+                    </p>
+                  </div>
+                  {!industryOptions ? (
+                    <p className="subtle">Loading business categories…</p>
+                  ) : (
+                    <div className="category-picker">
+                      {industryOptions.categories.map((category) => (
+                        <label
+                          className="category-option"
+                          key={category.category_key}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedCategories.includes(
+                              category.category_key,
+                            )}
+                            onChange={(event) =>
+                              setSelectedCategories((current) =>
+                                event.target.checked
+                                  ? [...current, category.category_key]
+                                  : current.filter(
+                                      (key) => key !== category.category_key,
+                                    ),
+                              )
+                            }
+                          />
+                          <span>
+                            <strong>{category.name}</strong>
+                            <small>{category.description}</small>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                  {selectedCategories.length > 0 && (
+                    <div className="signup-feature-requests">
+                      <h3>Request recommended features</h3>
+                      <p>
+                        These requests go to the platform admin. Unreleased
+                        workflows are not enabled by submitting a request.
+                      </p>
+                      {recommendedModules.map((module) => (
+                        <label
+                          className="signup-module-option"
+                          key={module.module_key}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={requestedModules.includes(
+                              module.module_key,
+                            )}
+                            onChange={(event) =>
+                              setRequestedModules((current) =>
+                                event.target.checked
+                                  ? [...current, module.module_key]
+                                  : current.filter(
+                                      (key) => key !== module.module_key,
+                                    ),
+                              )
+                            }
+                          />
+                          <span>
+                            <strong>{module.name}</strong>
+                            <small>{module.description}</small>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </section>
                 <label className="checkbox">
                   <input type="checkbox" name="terms" required />I agree to the{" "}
                   <a href="/terms" target="_blank" rel="noreferrer">
@@ -158,7 +264,14 @@ export function Auth({ admin, onLogin, notify }) {
                 />
               </Field>
             )}
-            <button className="primary full" disabled={busy}>
+            <button
+              className="primary full"
+              disabled={
+                busy ||
+                (mode === "register" &&
+                  (!industryOptions || selectedCategories.length === 0))
+              }
+            >
               {busy
                 ? "Please wait…"
                 : mode === "register"
