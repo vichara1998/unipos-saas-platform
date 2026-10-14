@@ -20,14 +20,14 @@ UniPOS is a full-stack SaaS point-of-sale and business management platform built
 
 ## ✨ Highlights
 
-- 🏪 Multi-tenant POS and business workflows
-- 👤 Business registration, approval, and admin access flows
-- 🛒 Product catalog, promotions, carts, orders, and receipts
-- 📦 Inventory, pricing, and renewal logic
-- 💳 Stripe billing and webhook integration
-- 📧 Email lifecycle flows with local mail-outbox fallback
-- 🚀 Embedded local demo mode for fast setup and testing
-- 🧩 Production-ready frontend/backend structure with Docker-friendly Postgres support
+-  Multi-tenant POS and business workflows
+-  Business registration, approval, and admin access flows
+-  Product catalog, promotions, carts, orders, and receipts
+-  Inventory, pricing, and renewal logic
+-  Stripe billing and webhook integration
+-  Email lifecycle flows with local mail-outbox fallback
+-  Embedded local demo mode for fast setup and testing
+-  Production-ready frontend/backend structure with Docker-friendly Postgres support
 
 ## 🧭 Platform overview
 
@@ -83,10 +83,8 @@ Reset the demo if needed:
 npm run demo:reset
 ```
 
-## 📚 Documentation
+##  Documentation
 
-- [START-HERE.md](./START-HERE.md) — full local setup and development guide
-- [docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md) — project requirements and backlog notes
 
 ## ✅ Notes
 
