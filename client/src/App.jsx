@@ -24,6 +24,7 @@ import { Auth } from "./components/auth.jsx";
 import { Admin } from "./components/admin.jsx";
 
 import { Account } from "./components/account.jsx";
+import { FeatureManagement } from "./components/features.jsx";
 import { Products, Promotions } from "./components/catalog.jsx";
 import { Orders } from "./components/orders.jsx";
 import { Overview, POS } from "./components/overview-pos.jsx";
@@ -340,6 +341,8 @@ export function App() {
             />
           ) : page === "Account" ? (
             <Account user={user} notify={notify} />
+          ) : page === "Features" ? (
+            <FeatureManagement notify={notify} />
           ) : !active(user) ? (
             <Empty
               title="Your workspace is ready"
