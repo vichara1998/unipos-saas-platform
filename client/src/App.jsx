@@ -27,6 +27,7 @@ import { Admin } from "./components/admin.jsx";
 import { Account } from "./components/account.jsx";
 import { FeatureManagement } from "./components/features.jsx";
 import { HotelManagement } from "./components/hotel.jsx";
+import { RestaurantManagement } from "./components/restaurant.jsx";
 import { Products, Promotions } from "./components/catalog.jsx";
 import { Orders } from "./components/orders.jsx";
 import { Overview, POS } from "./components/overview-pos.jsx";
@@ -50,6 +51,7 @@ export function App() {
     [pending, setPending] = useState([]),
     [busy, setBusy] = useState(false);
   const [features, setFeatures] = useState([]);
+  const [restaurantTable, setRestaurantTable] = useState(null);
   const notify = (m) => {
     setToast(m);
     setTimeout(() => setToast(""), 5500);
@@ -264,6 +266,7 @@ export function App() {
               key={n}
               className={page === n ? "selected" : ""}
               onClick={() => {
+                if (n !== "Point of sale") setRestaurantTable(null);
                 setPage(n);
                 setMobile(false);
               }}
@@ -394,10 +397,24 @@ export function App() {
               promos={promos}
               online={online}
               notify={notify}
-              done={load}
+              table={restaurantTable}
+              done={async () => {
+                await load();
+                setRestaurantTable(null);
+              }}
             />
           ) : page === "Hotel" ? (
             <HotelManagement user={user} notify={notify} />
+          ) : page === "Restaurant" ? (
+            <RestaurantManagement
+              user={user}
+              notify={notify}
+              setPage={setPage}
+              startSale={(table) => {
+                setRestaurantTable(table);
+                setPage("Point of sale");
+              }}
+            />
           ) : page === "Products" ? (
             <Products
               products={products}
