@@ -206,6 +206,12 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                         {b.business_name}
                       </button>
                       <small>{b.email}</small>
+                      <small>
+                        Categories: {b.category_keys?.join(", ") || "Not selected"}
+                      </small>
+                      <small>
+                        Modules: {b.enabled_module_keys?.join(", ") || "None"}
+                      </small>
                     </td>
                     <td>
                       <Badge>{b.display_status}</Badge>
