@@ -84,5 +84,48 @@ export const date = (d) =>
         day: "numeric",
       })
     : "—";
+const licenseSessionKey = (userId) => `license-remaining:${userId}`;
+export const syncLicenseClock = (u, usePersistedRemaining = false) => {
+  let remaining = u.license_remaining_ms;
+  if (usePersistedRemaining) {
+    const persisted = Number(sessionStorage.getItem(licenseSessionKey(u.id)));
+    if (Number.isFinite(persisted))
+      remaining = Math.min(remaining, Math.max(0, persisted));
+  }
+  return {
+    ...u,
+    license_remaining_ms: remaining,
+    license_clock_started_at: performance.now(),
+  };
+};
+export const licenseRemainingMs = (u) => {
+  if (
+    !Number.isFinite(u?.license_remaining_ms) ||
+    !Number.isFinite(u?.license_clock_started_at)
+  )
+    return 0;
+  return Math.max(
+    0,
+    u.license_remaining_ms -
+      Math.max(0, performance.now() - u.license_clock_started_at),
+  );
+};
+export const persistLicenseRemaining = (u) => {
+  if (!u?.id) return;
+  sessionStorage.setItem(
+    licenseSessionKey(u.id),
+    String(Math.floor(licenseRemainingMs(u))),
+  );
+};
+export const licenseRemaining = (u) => {
+  const remaining = licenseRemainingMs(u);
+  if (!remaining) return "Expired";
+  const days = Math.floor(remaining / 86400000);
+  const hours = Math.floor((remaining % 86400000) / 3600000);
+  const minutes = Math.floor((remaining % 3600000) / 60000);
+  return days
+    ? `${days}d ${hours}h remaining`
+    : `${hours}h ${minutes}m remaining`;
+};
 export const active = (u) =>
-  u?.status === "active" && new Date(u.license_expiry) > new Date();
+  u?.status === "active" && licenseRemainingMs(u) > 0;
