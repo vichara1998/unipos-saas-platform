@@ -21,3 +21,97 @@ CREATE TABLE IF NOT EXISTS reminder_log (user_id uuid REFERENCES users(id), expi
 CREATE TABLE IF NOT EXISTS audit_log (id uuid PRIMARY KEY, actor_id uuid NOT NULL, action text NOT NULL, target_id uuid, created_at timestamptz NOT NULL DEFAULT now());
 
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS checkout_session_id text UNIQUE;
+
+CREATE TABLE IF NOT EXISTS business_categories (
+ category_key text PRIMARY KEY,
+ name text NOT NULL,
+ description text NOT NULL,
+ enabled boolean NOT NULL DEFAULT true,
+ created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS module_definitions (
+ module_key text PRIMARY KEY,
+ version text NOT NULL DEFAULT '1.0.0',
+ name text NOT NULL,
+ description text NOT NULL,
+ access_type text NOT NULL CHECK(access_type IN ('core','paid')),
+ published boolean NOT NULL DEFAULT false,
+ config_schema jsonb NOT NULL DEFAULT '{}'::jsonb,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS module_category_recommendations (
+ module_key text NOT NULL REFERENCES module_definitions(module_key),
+ category_key text NOT NULL REFERENCES business_categories(category_key),
+ PRIMARY KEY(module_key,category_key)
+);
+CREATE TABLE IF NOT EXISTS module_dependencies (
+ module_key text NOT NULL REFERENCES module_definitions(module_key),
+ requires_module_key text NOT NULL REFERENCES module_definitions(module_key),
+ PRIMARY KEY(module_key,requires_module_key),
+ CHECK(module_key<>requires_module_key)
+);
+CREATE TABLE IF NOT EXISTS business_category_assignments (
+ user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ category_key text NOT NULL REFERENCES business_categories(category_key),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(user_id,category_key)
+);
+CREATE INDEX IF NOT EXISTS business_category_assignments_category ON business_category_assignments(category_key,user_id);
+CREATE TABLE IF NOT EXISTS business_modules (
+ user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ module_key text NOT NULL REFERENCES module_definitions(module_key),
+ enabled boolean NOT NULL DEFAULT true,
+ settings jsonb NOT NULL DEFAULT '{}'::jsonb,
+ source text NOT NULL DEFAULT 'legacy' CHECK(source IN ('legacy','license','admin','plan','trial')),
+ activated_at timestamptz NOT NULL DEFAULT now(),
+ deactivated_at timestamptz,
+ PRIMARY KEY(user_id,module_key)
+);
+CREATE INDEX IF NOT EXISTS business_modules_enabled ON business_modules(user_id,module_key) WHERE enabled=true;
+
+INSERT INTO business_categories(category_key,name,description) VALUES
+ ('grocery','Grocery and supermarket','Grocery, convenience, and supermarket businesses.'),
+ ('retail','General retail','Small shops and general retail businesses.'),
+ ('salon','Salon and beauty','Salons, barbers, and beauty centers.'),
+ ('restaurant','Restaurant and cafe','Restaurants, cafes, and food service businesses.'),
+ ('hotel','Hotel and guesthouse','Hotels, guesthouses, and accommodation.'),
+ ('travel','Travel and tours','Travel agencies and tour operators.'),
+ ('pharmacy','Pharmacy','Pharmacies and medicine retailers.'),
+ ('wholesale','Hardware and wholesale','Hardware, wholesale, and bulk-sales businesses.'),
+ ('apparel','Clothing and electronics','Clothing, electronics, and specialty retail.'),
+ ('repair','Repair and services','Repair shops and service centers.'),
+ ('fitness','Gym and fitness','Gyms, studios, and fitness centers.'),
+ ('other','Other business','Other business types.')
+ON CONFLICT(category_key) DO NOTHING;
+
+INSERT INTO module_definitions(module_key,version,name,description,access_type,published) VALUES
+ ('retail','1.0.0','General retail POS','Existing products, promotions, checkout, orders, and receipts.','core',true),
+ ('restaurant','1.0.0','Restaurant','Restaurant and kitchen workflows are not yet delivered.','paid',false),
+ ('salon','1.0.0','Salon and services','Appointments and salon service workflows are not yet delivered.','paid',false),
+ ('multi_location','1.0.0','Multiple locations','Branch management is not yet delivered.','paid',false),
+ ('extra_users','1.0.0','Additional users','Employee accounts and invitations are not yet delivered.','paid',false)
+ON CONFLICT(module_key) DO NOTHING;
+
+INSERT INTO module_category_recommendations(module_key,category_key) VALUES
+ ('retail','grocery'),
+ ('retail','retail'),
+ ('retail','pharmacy'),
+ ('retail','wholesale'),
+ ('retail','apparel'),
+ ('restaurant','restaurant'),
+ ('salon','salon'),
+ ('multi_location','hotel'),
+ ('multi_location','travel')
+ON CONFLICT(module_key,category_key) DO NOTHING;
+
+INSERT INTO business_category_assignments(user_id,category_key)
+SELECT id,'retail' FROM users
+ON CONFLICT(user_id,category_key) DO NOTHING;
+
+INSERT INTO business_modules(user_id,module_key,enabled,source)
+SELECT u.id,legacy.module_key,true,'legacy'
+FROM users u
+CROSS JOIN LATERAL unnest(u.module_keys) AS legacy(module_key)
+JOIN module_definitions d ON d.module_key=legacy.module_key
+ON CONFLICT(user_id,module_key) DO NOTHING;
