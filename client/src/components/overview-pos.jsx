@@ -161,7 +161,7 @@ export function Overview({ user, orders, products, setPage }) {
   );
 }
 
-export function POS({ user, products, promos, online, notify, done }) {
+export function POS({ user, products, promos, online, notify, done, table }) {
   const [search, setSearch] = useState(""),
     [category, setCategory] = useState("All products"),
     [cart, setCart] = useState([]),
@@ -241,9 +241,14 @@ export function POS({ user, products, promos, online, notify, done }) {
       promo_id: promo || null,
       payment_method: method,
       cash_received: method === "cash" ? Math.round(Number(cash) * 100) : null,
+      table_id: table?.id || null,
     };
     try {
       if (!online) {
+        if (table)
+          throw new Error(
+            "Dine-in table orders require an internet connection",
+          );
         if (method !== "cash")
           throw new Error("Card payments require an internet connection");
         const preview = {
@@ -280,7 +285,7 @@ export function POS({ user, products, promos, online, notify, done }) {
       setCash("");
       setCheckout(false);
       setClientId(crypto.randomUUID());
-      done();
+      await done();
     } catch (e) {
       notify(e.message);
     } finally {
@@ -290,8 +295,12 @@ export function POS({ user, products, promos, online, notify, done }) {
   return (
     <>
       <PageHead
-        title="Point of sale"
-        description="A smooth checkout. A happier customer."
+        title={table ? `Dine-in · ${table.label}` : "Point of sale"}
+        description={
+          table
+            ? "Menu items are sent to the kitchen after cash checkout."
+            : "A smooth checkout. A happier customer."
+        }
       >
         <span className="subtle">
           {products.filter((p) => p.enabled).length} products in your catalog
@@ -463,13 +472,15 @@ export function POS({ user, products, promos, online, notify, done }) {
             >
               <Banknote /> Cash
             </button>
-            <button
-              disabled={!online}
-              className={method === "card" ? "active" : ""}
-              onClick={() => setMethod("card")}
-            >
-              <CreditCard /> Card
-            </button>
+            {!table && (
+              <button
+                disabled={!online}
+                className={method === "card" ? "active" : ""}
+                onClick={() => setMethod("card")}
+              >
+                <CreditCard /> Card
+              </button>
+            )}
           </div>
           {method === "cash" ? (
             <>
