@@ -216,6 +216,22 @@ export function Promotions({ promos, user, reload, notify }) {
       setBusy(false);
     }
   }
+  async function remove(promotion) {
+    if (
+      !window.confirm(`Permanently remove the "${promotion.name}" promotion?`)
+    )
+      return;
+    setBusy(true);
+    try {
+      await api("/promotions/" + promotion.id, {}, "DELETE");
+      await reload();
+      notify("Promotion removed");
+    } catch (e) {
+      notify(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
   function open(p) {
     setType(p.type || "percent");
     setEdit(p);
@@ -252,9 +268,22 @@ export function Promotions({ promos, user, reload, notify }) {
                 : "Fixed amount discount"}{" "}
               · One per order
             </p>
-            <button className="text-button" onClick={() => open(p)}>
-              Edit promotion <ArrowRight size={16} />
-            </button>
+            <div className="promo-actions">
+              <button
+                className="text-button"
+                disabled={busy}
+                onClick={() => open(p)}
+              >
+                Edit promotion <ArrowRight size={16} />
+              </button>
+              <button
+                className="text-button danger"
+                disabled={busy}
+                onClick={() => remove(p)}
+              >
+                Remove
+              </button>
+            </div>
           </div>
         ))}
       </div>
