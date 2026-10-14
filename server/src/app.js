@@ -421,6 +421,94 @@ export function createApp(db, options = {}) {
       res.json(await businessFeatures(db, req.user)),
     ),
   );
+  app.put(
+    "/api/account/categories",
+    account,
+    asyncRoute(async (req, res) => {
+      const { categories } = z
+        .object({
+          categories: z
+            .array(z.string().regex(/^[a-z][a-z0-9_]{1,39}$/))
+            .min(1)
+            .max(12)
+            .refine((values) => new Set(values).size === values.length),
+        })
+        .parse(req.body);
+      await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "SELECT category_key FROM business_categories WHERE category_key=ANY($1::text[]) AND enabled=true",
+          [categories],
+        );
+        if (rows.length !== categories.length)
+          fail(400, "One or more business categories are unavailable");
+        await c.query(
+          "DELETE FROM business_category_assignments WHERE user_id=$1",
+          [req.user.id],
+        );
+        for (const category of categories)
+          await c.query(
+            "INSERT INTO business_category_assignments(user_id,category_key) VALUES($1,$2)",
+            [req.user.id, category],
+          );
+      });
+      res.json(await businessFeatures(db, req.user));
+    }),
+  );
+  app.put(
+    "/api/features/:moduleKey",
+    account,
+    asyncRoute(async (req, res) => {
+      const moduleKey = z.string().regex(/^[a-z][a-z0-9_]{1,79}$/).parse(req.params.moduleKey);
+      const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body);
+      const { rows } = await db.query(
+        "SELECT module_key,access_type,published FROM module_definitions WHERE module_key=$1",
+        [moduleKey],
+      );
+      const definition = rows[0];
+      if (!definition?.published) fail(404, "Module is not available");
+      if (moduleKey === "retail" && !enabled)
+        fail(409, "The core retail module cannot be disabled");
+      await transaction(db, async (c) => {
+        if (enabled) {
+          if (definition.access_type === "paid") {
+            const entitlement = await c.query(
+              "SELECT 1 FROM module_licenses WHERE user_id=$1 AND module=$2 AND expires_at>now()",
+              [req.user.id, moduleKey],
+            );
+            if (!entitlement.rowCount)
+              fail(402, "An active module license is required");
+          }
+          const { rows: dependencies } = await c.query(
+            "SELECT requires_module_key FROM module_dependencies WHERE module_key=$1",
+            [moduleKey],
+          );
+          const current = await businessFeatures(c, req.user);
+          for (const dependency of dependencies)
+            if (
+              !current.modules.some(
+                (module) =>
+                  module.module_key === dependency.requires_module_key &&
+                  module.enabled,
+              )
+            )
+              fail(409, `Enable the ${dependency.requires_module_key} module first`);
+          await c.query(
+            `INSERT INTO business_modules(user_id,module_key,enabled,source,activated_at,deactivated_at)
+             VALUES($1,$2,true,$3,now(),NULL)
+             ON CONFLICT(user_id,module_key) DO UPDATE
+             SET enabled=true,source=excluded.source,activated_at=now(),deactivated_at=NULL`,
+            [req.user.id, moduleKey, definition.access_type === "paid" ? "license" : "plan"],
+          );
+        } else {
+          await c.query(
+            "UPDATE business_modules SET enabled=false,deactivated_at=now() WHERE user_id=$1 AND module_key=$2",
+            [req.user.id, moduleKey],
+          );
+        }
+      });
+      res.json(await businessFeatures(db, req.user));
+    }),
+  );
   app.get(
     "/api/products",
     retail,
@@ -746,12 +834,17 @@ export function createApp(db, options = {}) {
     admin,
     asyncRoute(async (req, res) => {
       const { rows } = await db.query(
-        "SELECT id,email,business_name,currency,status,module_keys,license_expiry,created_at FROM users ORDER BY created_at DESC LIMIT 1000",
+        `SELECT u.id,u.email,u.business_name,u.currency,u.status,u.module_keys,u.license_expiry,u.created_at,
+                COALESCE(ARRAY(SELECT a.category_key FROM business_category_assignments a WHERE a.user_id=u.id ORDER BY a.category_key),ARRAY[]::text[]) AS category_keys,
+                COALESCE(ARRAY(SELECT bm.module_key FROM business_modules bm WHERE bm.user_id=u.id AND bm.enabled=true ORDER BY bm.module_key),u.module_keys) AS enabled_module_keys
+         FROM users u ORDER BY u.created_at DESC LIMIT 1000`,
       );
       res.json(
         rows.map((u) => ({
           ...publicUser(u),
           created_at: u.created_at,
+          category_keys: u.category_keys,
+          enabled_module_keys: u.enabled_module_keys,
           display_status:
             u.status === "revoked"
               ? "suspended"
@@ -783,7 +876,10 @@ export function createApp(db, options = {}) {
     asyncRoute(async (req, res) => {
       const id = uuid.parse(req.params.id);
       const { rows: businesses } = await db.query(
-        "SELECT id,email,business_name,currency,status,module_keys,license_expiry,created_at FROM users WHERE id=$1",
+        `SELECT u.id,u.email,u.business_name,u.currency,u.status,u.module_keys,u.license_expiry,u.created_at,
+                COALESCE(ARRAY(SELECT a.category_key FROM business_category_assignments a WHERE a.user_id=u.id ORDER BY a.category_key),ARRAY[]::text[]) AS category_keys,
+                COALESCE(ARRAY(SELECT bm.module_key FROM business_modules bm WHERE bm.user_id=u.id AND bm.enabled=true ORDER BY bm.module_key),u.module_keys) AS enabled_module_keys
+         FROM users u WHERE u.id=$1`,
         [id],
       );
       if (!businesses[0]) fail(404, "Business not found");
@@ -810,6 +906,8 @@ export function createApp(db, options = {}) {
         business: {
           ...publicUser(businesses[0]),
           created_at: businesses[0].created_at,
+          category_keys: businesses[0].category_keys,
+          enabled_module_keys: businesses[0].enabled_module_keys,
         },
         has_financial_history: history.rows[0].has_financial_history,
         products: products.rows,
