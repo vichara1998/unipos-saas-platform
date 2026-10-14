@@ -155,21 +155,21 @@ export function App() {
   useEffect(() => {
     if (online && user && !isAdmin) sync();
   }, [online, user?.id]);
-    useEffect(() => {
-      if (!user || isAdmin || !active(user)) return;
-      const refreshFeatures = () => {
-        if (document.visibilityState !== "visible") return;
-        api("/features")
-          .then((result) => setFeatures(result.modules))
-          .catch(() => {});
-      };
-      window.addEventListener("focus", refreshFeatures);
-      document.addEventListener("visibilitychange", refreshFeatures);
-      return () => {
-        window.removeEventListener("focus", refreshFeatures);
-        document.removeEventListener("visibilitychange", refreshFeatures);
-      };
-    }, [isAdmin, user?.id, user?.status, user?.license_expiry]);
+  useEffect(() => {
+    if (!user || isAdmin || !active(user)) return;
+    const refreshFeatures = () => {
+      if (document.visibilityState !== "visible") return;
+      api("/features")
+        .then((result) => setFeatures(result.modules))
+        .catch(() => {});
+    };
+    window.addEventListener("focus", refreshFeatures);
+    document.addEventListener("visibilitychange", refreshFeatures);
+    return () => {
+      window.removeEventListener("focus", refreshFeatures);
+      document.removeEventListener("visibilitychange", refreshFeatures);
+    };
+  }, [isAdmin, user?.id, user?.status, user?.license_expiry]);
   async function logout() {
     if (!online) {
       notify("Connect to the internet to revoke this device session securely.");
