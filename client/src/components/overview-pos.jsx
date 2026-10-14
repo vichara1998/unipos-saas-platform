@@ -15,7 +15,15 @@ import {
 } from "lucide-react";
 import { money, date } from "../utils.js";
 import { api, queue } from "../storage.js";
-import { Badge, Empty, Metric, Modal, PageHead, ProductArt } from "./ui.jsx";
+import {
+  Badge,
+  Empty,
+  Field,
+  Metric,
+  Modal,
+  PageHead,
+  ProductArt,
+} from "./ui.jsx";
 
 export function Overview({ user, orders, products, setPage }) {
   const today = orders.filter(
