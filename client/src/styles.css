@@ -1297,6 +1297,21 @@ dd {
   padding: 22px;
   color: var(--muted);
 }
+.hotel-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.hotel-section {
+  margin-top: 20px;
+}
+.hotel-form {
+  display: grid;
+  gap: 14px;
+}
+.hotel-form .field {
+  margin: 0;
+}
 .feature-request-form {
   display: grid;
   gap: 14px;
