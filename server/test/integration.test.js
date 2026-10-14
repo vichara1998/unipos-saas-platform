@@ -1139,6 +1139,20 @@ test("Server ignores forged totals, applies promotions and prevents duplicate st
     ).status,
     404,
   );
+  assert.equal(
+    (await mutation(other, `/api/promotions/${promo.id}`, {}, "delete")).status,
+    404,
+  );
+  assert.equal(
+    (await mutation(owner, `/api/promotions/${promo.id}`, {}, "delete")).status,
+    200,
+  );
+  assert.equal(
+    (await owner.get("/api/promotions")).body.some(
+      (promotion) => promotion.id === promo.id,
+    ),
+    false,
+  );
 });
 test("Orders reject insufficient cash and duplicate items without modifying stock", async () => {
   const p = (
