@@ -156,9 +156,12 @@ export function BusinessWorkspace({ detail, tab, setTab, refresh, notify }) {
             </>
           )}
           <p>License expires: {date(business.license_expiry)}</p>
-          <p>Categories: {business.category_keys?.join(", ") || "Not selected"}</p>
           <p>
-            Enabled modules: {business.enabled_module_keys?.join(", ") || "None"}
+            Categories: {business.category_keys?.join(", ") || "Not selected"}
+          </p>
+          <p>
+            Enabled modules:{" "}
+            {business.enabled_module_keys?.join(", ") || "None"}
           </p>
           <button className="primary" disabled={saving}>
             Save business profile <Check size={16} />
