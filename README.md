@@ -1,7 +1,7 @@
 "<h1 align="center">
-  <span style="background: linear-gradient(90deg, #ff4d4d, #ff8a00, #ffd166, #7ae582, #4dabf7, #845ef7); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; color: transparent;">
-    UniPOS SaaS Platform
-  </span>
+<span style="background: linear-gradient(90deg, #ff4d4d, #ff8a00, #ffd166, #7ae582, #4dabf7, #845ef7); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; color: transparent;">
+UniPOS SaaS Platform
+</span>
 </h1>
 
 <div align="center">
@@ -20,24 +20,23 @@ UniPOS is a full-stack SaaS point-of-sale and business management platform built
 
 ## ** Highlights
 
--  Multi-tenant POS and business workflows
--  Business registration, approval, and admin access flows
--  Product catalog, promotions, carts, orders, and receipts
--  Inventory, pricing, and renewal logic
--  Stripe billing and webhook integration
--  Email lifecycle flows with local mail-outbox fallback
--  Embedded local demo mode for fast setup and testing
--  Production-ready frontend/backend structure with Docker-friendly Postgres support
+- Multi-tenant POS and business workflows
+- Business registration with industry categories and relevant POS feature requests, followed by approval and admin access flows
+- Product catalog, promotions, carts, orders, and receipts
+- Inventory, pricing, and renewal logic
+- Stripe billing and webhook integration
+- Email lifecycle flows with local mail-outbox fallback
+- Embedded local demo mode for fast setup and testing
+- Production-ready frontend/backend structure with Docker-friendly Postgres support
 
 ## 🧭 Platform overview
 
-| Area | Purpose |
-|---|---|
-| `client/` | Vite + React frontend experience |
-| `server/` | Express API, auth, business logic, integrations |
-| `docs/` | Requirements, scope, and implementation notes |
-| `scripts/` | Setup, demo, reset, and utility scripts |
-
+| Area       | Purpose                                         |
+| ---------- | ----------------------------------------------- |
+| `client/`  | Vite + React frontend experience                |
+| `server/`  | Express API, auth, business logic, integrations |
+| `docs/`    | Requirements, scope, and implementation notes   |
+| `scripts/` | Setup, demo, reset, and utility scripts         |
 
 ## 🚀 Quick start
 
@@ -57,6 +56,24 @@ Then open the app:
 > `npm run setup` creates your private `.env` file and prints generated credentials. Keep them secure.
 
 For setup details, login recovery, PostgreSQL workflows, and production guidance, see [START-HERE.md](./START-HERE.md).
+
+## Email delivery with Brevo
+
+UniPOS sends email only for new business registration: the admin approval notification, approval or rejection notice, and the approved business's password setup link. The local development server uses the SMTP settings from `.env` too; local mode only disables live payments. To send these emails using Brevo's free email service, create a Brevo account, verify a sender address or domain, then obtain the SMTP login and SMTP key from Brevo's SMTP settings (the SMTP key is not the API key).
+
+Configure the backend environment:
+
+```dotenv
+SMTP_HOST=smtp-relay.brevo.com
+SMTP_PORT=2525
+SMTP_USER=your-brevo-smtp-login
+SMTP_PASSWORD=your-brevo-smtp-key
+MAIL_FROM=UniPOS <no-reply@your-verified-domain.com>
+```
+
+Replace the sample values with your Brevo credentials and verified sender. Port `587` is also supported; use `2525` if port `587` times out before the SMTP greeting. Keep credentials in the deployment's secret environment or `.env`; never commit them. Restart the backend after configuration. The mail worker sends registration-related messages every 15 seconds. After approval, admins can resend the password setup link for businesses that have not set a password yet.
+
+Administrators can temporarily suspend a business and reactivate it later, or permanently delete the account and its UniPOS records. Permanent deletion requires typing the business name and is blocked while a card payment is pending; external Stripe records and the audit log are retained.
 
 ## 🛠️ Common commands
 
@@ -82,8 +99,7 @@ Reset the demo if needed:
 npm run demo:reset
 ```
 
-##  Documentation
-
+## Documentation
 
 ## ✅ Notes
 
