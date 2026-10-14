@@ -23,6 +23,7 @@ UniPOS is a full-stack SaaS point-of-sale and business management platform built
 - Multi-tenant POS and business workflows
 - Business registration with industry categories and relevant POS feature requests, followed by approval and admin access flows
 - Product catalog, promotions, carts, orders, and receipts
+- Business-specific product categories with add/remove controls
 - Inventory, pricing, and renewal logic
 - Stripe billing and webhook integration
 - Email lifecycle flows with local mail-outbox fallback
