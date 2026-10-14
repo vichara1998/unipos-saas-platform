@@ -1025,6 +1025,18 @@ export function createApp(db, options = {}) {
       res.json(rows[0]);
     }),
   );
+  app.delete(
+    "/api/promotions/:id",
+    retail,
+    asyncRoute(async (req, res) => {
+      const { rows } = await db.query(
+        "DELETE FROM promotions WHERE id=$1 AND user_id=$2 RETURNING id",
+        [uuid.parse(req.params.id), req.user.id],
+      );
+      if (!rows[0]) fail(404, "Promotion not found");
+      res.json({ ok: true });
+    }),
+  );
   app.get(
     "/api/orders",
     retail,
