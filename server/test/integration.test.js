@@ -114,7 +114,7 @@ test("Modular schema seeds registry and backfills existing accounts idempotently
         "SELECT published FROM module_definitions WHERE module_key='restaurant'",
       )
     ).rows[0].published,
-    false,
+    true,
   );
   assert.equal(
     (
@@ -138,7 +138,7 @@ test("Public industry options include hotel and restaurant recommendations", asy
       (module) =>
         module.module_key === "hotel" &&
         module.recommended_for.includes("hotel") &&
-        module.published === false,
+        module.published === true,
     ),
   );
   assert.ok(
@@ -146,7 +146,7 @@ test("Public industry options include hotel and restaurant recommendations", asy
       (module) =>
         module.module_key === "restaurant" &&
         module.recommended_for.includes("restaurant") &&
-        module.published === false,
+        module.published === true,
     ),
   );
   assert.equal(
@@ -358,6 +358,338 @@ test("Owners request category features instead of activating modules", async () 
     assert.equal(duplicate.body.id, created.body.id);
     assert.equal((await owner.get("/api/feature-requests")).body.length, 1);
   } finally {
+    await mutation(
+      owner,
+      "/api/account/categories",
+      { categories: ["retail"] },
+      "put",
+    );
+  }
+});
+test("Approved hotel request grants hotel management with isolated reservations", async () => {
+  await mutation(
+    owner,
+    "/api/account/categories",
+    { categories: ["hotel", "restaurant", "salon"] },
+    "put",
+  );
+  let hotelRequestId;
+  let restaurantRequestId;
+  let roomId;
+  try {
+    const restaurantRequest = await mutation(owner, "/api/feature-requests", {
+      category_key: "salon",
+      module_key: "salon",
+    });
+    restaurantRequestId = restaurantRequest.body.id;
+    assert.equal(
+      (
+        await mutation(
+          administrator,
+          `/api/admin/feature-requests/${restaurantRequestId}`,
+          { status: "approved" },
+          "put",
+        )
+      ).status,
+      409,
+    );
+    await db.query("DELETE FROM feature_requests WHERE id=$1", [
+      restaurantRequestId,
+    ]);
+
+    const request = await mutation(owner, "/api/feature-requests", {
+      category_key: "hotel",
+      module_key: "hotel",
+      description: "Need room and guest management.",
+    });
+    hotelRequestId = request.body.id;
+    assert.equal((await owner.get("/api/hotel/rooms")).status, 403);
+    assert.equal(
+      (
+        await mutation(
+          administrator,
+          `/api/admin/feature-requests/${hotelRequestId}`,
+          { status: "approved", admin_note: "Hotel module access granted." },
+          "put",
+        )
+      ).status,
+      200,
+    );
+    const features = await owner.get("/api/features");
+    assert.equal(
+      features.body.modules.find((module) => module.module_key === "hotel")
+        .enabled,
+      true,
+    );
+    assert.equal((await other.get("/api/hotel/rooms")).status, 403);
+
+    const room = await mutation(owner, "/api/hotel/rooms", {
+      room_number: "H-101",
+      room_type: "Double",
+      capacity: 2,
+      nightly_rate: 10000,
+    });
+    assert.equal(room.status, 201);
+    roomId = room.body.id;
+    assert.equal((await owner.get("/api/hotel/rooms")).body.length, 1);
+    assert.equal(
+      (
+        await mutation(
+          owner,
+          `/api/hotel/rooms/${roomId}`,
+          {
+            room_number: "H-101",
+            room_type: "Deluxe",
+            capacity: 2,
+            nightly_rate: 12000,
+            status: "ready",
+          },
+          "put",
+        )
+      ).body.room_type,
+      "Deluxe",
+    );
+    assert.equal(
+      (
+        await mutation(
+          other,
+          `/api/hotel/rooms/${roomId}`,
+          {
+            room_number: "H-101",
+            room_type: "Wrong tenant",
+            capacity: 2,
+            nightly_rate: 12000,
+            status: "ready",
+          },
+          "put",
+        )
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await mutation(owner, "/api/hotel/rooms", {
+          room_number: "H-101",
+          room_type: "Double",
+          capacity: 2,
+          nightly_rate: 10000,
+        })
+      ).status,
+      409,
+    );
+    const stay = await mutation(owner, "/api/hotel/reservations", {
+      room_id: roomId,
+      guest_name: "Taylor Guest",
+      guest_phone: "+94112223344",
+      check_in: "2027-04-10",
+      check_out: "2027-04-12",
+      deposit_amount: 5000,
+    });
+    assert.equal(stay.status, 201);
+    assert.equal(stay.body.total_amount, 24000);
+    assert.equal(
+      (
+        await mutation(
+          owner,
+          `/api/hotel/rooms/${roomId}`,
+          {
+            room_number: "H-101",
+            room_type: "Deluxe",
+            capacity: 2,
+            nightly_rate: 12000,
+            status: "maintenance",
+          },
+          "put",
+        )
+      ).status,
+      409,
+    );
+    assert.equal(
+      (
+        await mutation(owner, "/api/hotel/reservations", {
+          room_id: roomId,
+          guest_name: "Second Guest",
+          guest_phone: "+94112223345",
+          check_in: "2027-04-11",
+          check_out: "2027-04-13",
+        })
+      ).status,
+      409,
+    );
+    assert.equal(
+      (
+        await mutation(
+          owner,
+          `/api/hotel/reservations/${stay.body.id}/status`,
+          { status: "checked_in" },
+          "put",
+        )
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await mutation(
+          owner,
+          `/api/hotel/reservations/${stay.body.id}/status`,
+          { status: "checked_out" },
+          "put",
+        )
+      ).status,
+      200,
+    );
+    assert.equal((await other.get("/api/hotel/reservations")).status, 403);
+  } finally {
+    await db.query("DELETE FROM hotel_reservations WHERE user_id=$1", [id1]);
+    await db.query("DELETE FROM hotel_rooms WHERE user_id=$1", [id1]);
+    await db.query(
+      "DELETE FROM business_modules WHERE user_id=$1 AND module_key='hotel'",
+      [id1],
+    );
+    await db.query("DELETE FROM feature_requests WHERE user_id=$1", [id1]);
+    await mutation(
+      owner,
+      "/api/account/categories",
+      { categories: ["retail"] },
+      "put",
+    );
+  }
+});
+test("Approved restaurant module creates shared POS kitchen tickets per table", async () => {
+  await db.query(
+    "UPDATE module_definitions SET published=true WHERE module_key='restaurant'",
+  );
+  await mutation(
+    owner,
+    "/api/account/categories",
+    { categories: ["restaurant"] },
+    "put",
+  );
+  let tableId;
+  let productId;
+  let orderId;
+  try {
+    const featureRequest = await mutation(owner, "/api/feature-requests", {
+      category_key: "restaurant",
+      module_key: "restaurant",
+    });
+    assert.equal(featureRequest.status, 201);
+    assert.equal(
+      (
+        await mutation(
+          administrator,
+          `/api/admin/feature-requests/${featureRequest.body.id}`,
+          { status: "approved" },
+          "put",
+        )
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await owner
+          .post("/api/restaurant/tables")
+          .set("Origin", origin)
+          .send({ label: "Table 1", seats: 4 })
+      ).status,
+      201,
+    );
+    const table = (await owner.get("/api/restaurant/tables")).body[0];
+    tableId = table.id;
+    assert.equal((await other.get("/api/restaurant/tables")).status, 403);
+    const product = await mutation(owner, "/api/products", {
+      name: "Kitchen test meal",
+      category: "Menu",
+      price: 2500,
+      stock: 10,
+    });
+    productId = product.body.id;
+    const sale = await mutation(owner, "/api/orders", {
+      client_id: randomUUID(),
+      table_id: tableId,
+      items: [{ id: productId, quantity: 2 }],
+      payment_method: "cash",
+      cash_received: 5000,
+    });
+    assert.equal(sale.status, 201);
+    orderId = sale.body.id;
+    assert.equal(sale.body.table_id, tableId);
+    assert.equal(
+      (
+        await db.query("SELECT status FROM restaurant_tables WHERE id=$1", [
+          tableId,
+        ])
+      ).rows[0].status,
+      "occupied",
+    );
+    const ticket = (await owner.get("/api/restaurant/kitchen-tickets")).body[0];
+    assert.equal(ticket.order_id, orderId);
+    assert.equal(ticket.status, "queued");
+    assert.equal(
+      (
+        await mutation(other, "/api/orders", {
+          client_id: randomUUID(),
+          table_id: tableId,
+          items: [{ id: productId, quantity: 1 }],
+          payment_method: "cash",
+          cash_received: 2500,
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await mutation(
+          owner,
+          `/api/restaurant/kitchen-tickets/${ticket.id}/status`,
+          { status: "ready" },
+          "put",
+        )
+      ).status,
+      409,
+    );
+    for (const status of ["preparing", "ready", "served"])
+      assert.equal(
+        (
+          await mutation(
+            owner,
+            `/api/restaurant/kitchen-tickets/${ticket.id}/status`,
+            { status },
+            "put",
+          )
+        ).status,
+        200,
+      );
+    assert.equal(
+      (
+        await db.query("SELECT status FROM restaurant_tables WHERE id=$1", [
+          tableId,
+        ])
+      ).rows[0].status,
+      "available",
+    );
+  } finally {
+    if (tableId)
+      await db.query(
+        "DELETE FROM restaurant_kitchen_tickets WHERE table_id=$1",
+        [tableId],
+      );
+    if (orderId) await db.query("DELETE FROM orders WHERE id=$1", [orderId]);
+    if (productId)
+      await db.query("DELETE FROM products WHERE id=$1", [productId]);
+    if (tableId)
+      await db.query("DELETE FROM restaurant_tables WHERE id=$1", [tableId]);
+    await db.query(
+      "DELETE FROM feature_requests WHERE user_id=$1 AND module_key='restaurant'",
+      [id1],
+    );
+    await db.query(
+      "DELETE FROM business_modules WHERE user_id=$1 AND module_key='restaurant'",
+      [id1],
+    );
+    await db.query(
+      "UPDATE module_definitions SET published=false WHERE module_key='restaurant'",
+    );
     await mutation(
       owner,
       "/api/account/categories",
