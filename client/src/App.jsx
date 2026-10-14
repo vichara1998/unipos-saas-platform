@@ -18,7 +18,7 @@ import {
 
 import { api, cache, queue } from "./storage.js";
 
-import { nav, navForFeatures, active, money, date } from "./utils.js";
+import { nav, navForFeatures, active, money, date, moduleManifest } from "./utils.js";
 
 import { Auth } from "./components/auth.jsx";
 
@@ -33,6 +33,28 @@ import { Orders } from "./components/orders.jsx";
 import { Overview, POS } from "./components/overview-pos.jsx";
 
 import { Badge, Empty, Logo } from "./components/ui.jsx";
+
+function AdditionalModuleManagement({ moduleKey, feature }) {
+  const config = moduleManifest[moduleKey] || { label: moduleKey, page: moduleKey };
+  return (
+    <section className="panel feature-section">
+      <div className="panel-head">
+        <div>
+          <h3>{config.label}</h3>
+          <p className="subtle">
+            {feature?.description || "This additional service is available for this business."}
+          </p>
+        </div>
+        <ShieldCheck size={19} />
+      </div>
+      <div className="feature-actions">
+        <span className="subtle">
+          {feature?.name || config.label} has been enabled for this business.
+        </span>
+      </div>
+    </section>
+  );
+}
 
 export function App() {
   const isAdmin = location.pathname.startsWith("/superadmin");
@@ -415,6 +437,19 @@ export function App() {
                 setPage("Point of sale");
               }}
             />
+          ) : Object.keys(moduleManifest).some((moduleKey) => moduleManifest[moduleKey].page === page) ? (
+            (() => {
+              const moduleKey = Object.keys(moduleManifest).find(
+                (key) => moduleManifest[key].page === page,
+              );
+              const feature = features.find((item) => item.module_key === moduleKey);
+              return (
+                <AdditionalModuleManagement
+                  moduleKey={moduleKey}
+                  feature={feature}
+                />
+              );
+            })()
           ) : page === "Products" ? (
             <Products
               products={products}
