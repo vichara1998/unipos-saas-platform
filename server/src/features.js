@@ -26,6 +26,8 @@ export async function businessFeatures(db, user) {
     { rows: categories },
     { rows: availableCategories },
     { rows: modules },
+    { rows: recommendations },
+    { rows: requests },
   ] = await Promise.all([
     db.query(
       `SELECT c.category_key,c.name,c.description
@@ -56,6 +58,30 @@ export async function businessFeatures(db, user) {
        ORDER BY d.name`,
       [user.id],
     ),
+    db.query(
+      `SELECT d.module_key,d.name,d.description,d.access_type,d.published,
+              ARRAY(SELECT r.category_key FROM module_category_recommendations r
+                    WHERE r.module_key=d.module_key
+                      AND NOT (d.module_key='multi_location' AND r.category_key IN ('hotel','travel'))
+                    ORDER BY r.category_key) AS recommended_for
+       FROM module_definitions d
+       WHERE EXISTS (
+         SELECT 1 FROM module_category_recommendations r
+         JOIN business_category_assignments a ON a.category_key=r.category_key
+         WHERE r.module_key=d.module_key AND a.user_id=$1
+           AND NOT (d.module_key='multi_location' AND r.category_key IN ('hotel','travel'))
+       )
+       ORDER BY d.name`,
+      [user.id],
+    ),
+    db.query(
+      `SELECT fr.id,fr.module_key,fr.category_key,fr.title,fr.description,
+              fr.status,fr.admin_note,fr.created_at,fr.updated_at,d.name AS module_name
+       FROM feature_requests fr
+       LEFT JOIN module_definitions d ON d.module_key=fr.module_key
+       WHERE fr.user_id=$1 ORDER BY fr.created_at DESC`,
+      [user.id],
+    ),
   ]);
   const features = new Map(
     modules.map((module) => [
@@ -82,7 +108,32 @@ export async function businessFeatures(db, user) {
     categories,
     availableCategories,
     modules: [...features.values()],
+    recommendations,
+    requests,
   };
+}
+
+export async function industryOptions(db) {
+  const [categories, recommendations] = await Promise.all([
+    db.query(
+      "SELECT category_key,name,description FROM business_categories WHERE enabled=true ORDER BY name",
+    ),
+    db.query(
+      `SELECT d.module_key,d.name,d.description,d.access_type,d.published,
+              ARRAY(SELECT r.category_key FROM module_category_recommendations r
+                    WHERE r.module_key=d.module_key
+                      AND NOT (d.module_key='multi_location' AND r.category_key IN ('hotel','travel'))
+                    ORDER BY r.category_key) AS recommended_for
+       FROM module_definitions d
+       WHERE EXISTS (
+         SELECT 1 FROM module_category_recommendations r
+         WHERE r.module_key=d.module_key
+           AND NOT (d.module_key='multi_location' AND r.category_key IN ('hotel','travel'))
+       )
+       ORDER BY d.name`,
+    ),
+  ]);
+  return { categories: categories.rows, recommendations: recommendations.rows };
 }
 
 export function requireFeature(db, moduleKey) {
