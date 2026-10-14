@@ -223,14 +223,8 @@ test("Module activation requires publication and a current entitlement", async (
     404,
   );
   assert.equal(
-    (
-      await mutation(
-        owner,
-        "/api/features/retail",
-        { enabled: false },
-        "put",
-      )
-    ).status,
+    (await mutation(owner, "/api/features/retail", { enabled: false }, "put"))
+      .status,
     409,
   );
   await db.query(
