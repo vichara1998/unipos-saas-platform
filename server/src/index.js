@@ -12,14 +12,30 @@ for (const key of ["JWT_SECRET", "ADMIN_JWT_SECRET"])
     throw new Error(`Set a random ${key} of at least 48 characters`);
 if (process.env.JWT_SECRET === process.env.ADMIN_JWT_SECRET)
   throw new Error("Business and admin JWT secrets must differ");
+const missingMailSettings = [
+  "SMTP_HOST",
+  "SMTP_USER",
+  "SMTP_PASSWORD",
+  "MAIL_FROM",
+].filter((key) => !process.env[key]);
 if (
   process.env.NODE_ENV === "production" &&
   (!process.env.APP_URL?.startsWith("https://") ||
-    !process.env.SMTP_HOST ||
+    missingMailSettings.length > 0 ||
     !process.env.STRIPE_SECRET_KEY ||
     !process.env.STRIPE_WEBHOOK_SECRET)
 )
-  throw new Error("Production requires HTTPS, SMTP and Stripe configuration");
+  throw new Error(
+    `Production requires HTTPS, complete SMTP, and Stripe configuration${
+      missingMailSettings.length
+        ? `. Missing SMTP settings: ${missingMailSettings.join(", ")}`
+        : ""
+    }`,
+  );
+if (missingMailSettings.length)
+  console.warn(
+    `Email delivery disabled: configure ${missingMailSettings.join(", ")}. Emails will remain queued in mail_outbox.`,
+  );
 const app = createApp(pool);
 const dist = fileURLToPath(new URL("../../client/dist/", import.meta.url));
 app.use(express.static(dist));
@@ -27,12 +43,17 @@ app.get("/{*path}", (req, res) => res.sendFile(dist + "index.html"));
 const server = app.listen(Number(process.env.PORT || 3001), () =>
   console.log("UniPOS API ready"),
 );
-const timer = setInterval(
-  () => flushMail(pool).catch(() => console.error("Mail delivery failed")),
-  15000,
-);
-timer.unref();
+const timer = missingMailSettings.length
+  ? null
+  : setInterval(
+      () =>
+        flushMail(pool).catch((error) =>
+          console.error("Mail delivery worker failed", error.message),
+        ),
+      15000,
+    );
+timer?.unref();
 process.on("SIGTERM", () => {
-  clearInterval(timer);
+  if (timer) clearInterval(timer);
   server.close(() => pool.end());
 });
