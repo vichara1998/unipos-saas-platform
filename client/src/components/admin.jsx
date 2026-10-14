@@ -347,6 +347,7 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                     <td>
                       <button
                         className="text-button"
+                        type="button"
                         disabled={busy}
                         onClick={() => openBusiness(b)}
                       >
@@ -366,11 +367,12 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                     </td>
                     <td>{date(b.license_expiry)}</td>
                     <td>
-                      <div className="row-actions">
+                      <div className="row-actions admin-business-actions">
                         {b.status === "pending" ? (
                           <>
                             <button
                               className="secondary"
+                              type="button"
                               onClick={() =>
                                 setAction({ business: b, kind: "approve" })
                               }
@@ -379,6 +381,7 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                             </button>
                             <button
                               className="text-button danger"
+                              type="button"
                               onClick={() =>
                                 setAction({ business: b, kind: "reject" })
                               }
@@ -391,6 +394,7 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                             {!b.has_password && (
                               <button
                                 className="text-button"
+                                type="button"
                                 disabled={busy}
                                 onClick={async () => {
                                   setBusy(true);
@@ -416,6 +420,7 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                             <button
                               disabled={busy}
                               className="text-button"
+                              type="button"
                               onClick={() =>
                                 setAction({ business: b, kind: "extend" })
                               }
@@ -425,6 +430,7 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                             <button
                               disabled={busy}
                               className="text-button danger"
+                              type="button"
                               onClick={() =>
                                 setAction({ business: b, kind: "suspend" })
                               }
@@ -436,6 +442,7 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                           <button
                             disabled={busy}
                             className="text-button"
+                            type="button"
                             onClick={() =>
                               setAction({ business: b, kind: "reactivate" })
                             }
@@ -445,6 +452,7 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                         ) : null}
                         <button
                           className="text-button danger"
+                          type="button"
                           disabled={busy}
                           onClick={() =>
                             setAction({ business: b, kind: "delete" })
