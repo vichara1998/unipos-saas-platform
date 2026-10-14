@@ -1185,7 +1185,7 @@ test("Expiry blocks existing sessions across devices but permits license renewal
     id2,
   ]);
 });
-test("Admin approval creates hashed single-use activation link; password change revokes sessions", async () => {
+test("Approval email password link supports confirmed single-use password setup", async () => {
   const r = await mutation(request(app), "/api/auth/register", {
     email: "new@shop.example",
     business_name: "New store",
@@ -1226,13 +1226,9 @@ test("Admin approval creates hashed single-use activation link; password change 
     2,
   );
   assert.equal(
-    (
-      await mutation(request(app), "/api/auth/login", {
-        email: u.email,
-        password,
-      })
-    ).status,
-    401,
+    (await db.query("SELECT password_hash FROM users WHERE id=$1", [u.id]))
+      .rows[0].password_hash,
+    null,
   );
   assert.equal(
     (
@@ -1252,7 +1248,21 @@ test("Admin approval creates hashed single-use activation link; password change 
     await db.query("SELECT hash FROM tokens WHERE user_id=$1", [u.id])
   ).rows[0].hash;
   assert.notEqual(token, stored);
-  const b = { token, purpose: "activate", password };
+  const b = {
+    token,
+    purpose: "activate",
+    password,
+    confirm_password: password,
+  };
+  assert.equal(
+    (
+      await mutation(request(app), "/api/auth/password", {
+        ...b,
+        confirm_password: "Different-passphrase-2026",
+      })
+    ).status,
+    400,
+  );
   assert.equal(
     (await mutation(request(app), "/api/auth/password", b)).status,
     200,
@@ -1280,7 +1290,7 @@ test("Admin approval creates hashed single-use activation link; password change 
   );
   assert.equal(claims.exp - claims.iat, 365 * 86400);
 });
-test("Registration with only business details defaults to retail and supports login after approval", async () => {
+test("Password setup after email activation works for category-selected registration", async () => {
   const email = "simple-registration@shop.example";
   assert.equal(
     (
@@ -1321,22 +1331,13 @@ test("Registration with only business details defaults to retail and supports lo
     ).status,
     200,
   );
-  assert.equal(
-    (
-      await mutation(
-        administrator,
-        `/api/admin/businesses/${user.id}/password-link`,
-        {},
-      )
-    ).status,
-    200,
-  );
   const approvalEmail = (
     await db.query(
-      "SELECT html FROM mail_outbox WHERE recipient=$1 ORDER BY created_at DESC LIMIT 1",
+      "SELECT subject,html FROM mail_outbox WHERE recipient=$1 ORDER BY created_at DESC LIMIT 1",
       [email],
     )
   ).rows[0];
+  assert.equal(approvalEmail.subject, "Welcome to UniPOS");
   const token = approvalEmail.html.match(/#([a-f0-9]{64})/)[1];
   assert.equal(
     (
@@ -1344,6 +1345,7 @@ test("Registration with only business details defaults to retail and supports lo
         token,
         purpose: "activate",
         password,
+        confirm_password: password,
       })
     ).status,
     200,
