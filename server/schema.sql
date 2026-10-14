@@ -10,6 +10,41 @@ CREATE TABLE IF NOT EXISTS sessions (id uuid PRIMARY KEY, subject_id uuid NOT NU
 CREATE TABLE IF NOT EXISTS tokens (hash text PRIMARY KEY, user_id uuid REFERENCES users(id), purpose text NOT NULL, expires_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS products (id uuid PRIMARY KEY, user_id uuid REFERENCES users(id) NOT NULL, name text NOT NULL, category text NOT NULL, price integer NOT NULL CHECK(price>=0), stock integer CHECK(stock>=0), enabled boolean NOT NULL DEFAULT true, image text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX IF NOT EXISTS products_tenant ON products(user_id);
+CREATE TABLE IF NOT EXISTS product_categories (
+ user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ name text NOT NULL CHECK(length(trim(name)) BETWEEN 1 AND 80),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(user_id,name)
+);
+WITH canonical AS (
+ SELECT user_id,lower(category) AS normalized,min(category) AS name
+ FROM products
+ GROUP BY user_id,lower(category)
+)
+UPDATE products p
+SET category=canonical.name
+FROM canonical
+WHERE p.user_id=canonical.user_id
+  AND lower(p.category)=canonical.normalized
+  AND p.category<>canonical.name;
+INSERT INTO product_categories(user_id,name)
+SELECT DISTINCT user_id,category FROM products
+ON CONFLICT(user_id,name) DO NOTHING;
+CREATE UNIQUE INDEX IF NOT EXISTS product_categories_name_ci
+ ON product_categories(user_id,lower(name));
+DO $$
+BEGIN
+ IF NOT EXISTS (
+  SELECT 1 FROM pg_constraint
+  WHERE conname='products_category_fk' AND conrelid='products'::regclass
+ ) THEN
+  ALTER TABLE products
+   ADD CONSTRAINT products_category_fk
+   FOREIGN KEY(user_id,category)
+   REFERENCES product_categories(user_id,name)
+   ON UPDATE CASCADE ON DELETE RESTRICT;
+ END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS promotions (id uuid PRIMARY KEY, user_id uuid REFERENCES users(id) NOT NULL, name text NOT NULL, type text NOT NULL CHECK(type IN ('percent','fixed')), value integer NOT NULL CHECK(value>=0), active boolean NOT NULL DEFAULT true, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS orders (id uuid PRIMARY KEY, user_id uuid REFERENCES users(id) NOT NULL, client_id uuid NOT NULL, items_json jsonb NOT NULL, subtotal integer NOT NULL, discount_amount integer NOT NULL, total integer NOT NULL, payment_method text NOT NULL CHECK(payment_method IN ('cash','card')), cash_received integer, promo_id uuid, status text NOT NULL DEFAULT 'paid' CHECK(status IN ('pending','paid','failed')), stripe_payment_id text UNIQUE, checkout_session_id text UNIQUE, timestamp timestamptz NOT NULL DEFAULT now(), UNIQUE(user_id,client_id));
 CREATE INDEX IF NOT EXISTS orders_tenant ON orders(user_id,timestamp);
