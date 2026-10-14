@@ -149,12 +149,6 @@ export function createApp(db, options = {}) {
                 [module, userId],
               );
             }
-            await mail(
-              c,
-              user.email,
-              "Your UniPOS payment receipt",
-              `<p>Payment received for ${escapeHtml(module)}. Amount: ${session.amount_total} minor units, ${escapeHtml(session.currency.toUpperCase())}. License expiry: ${expiry.toISOString().slice(0, 10)}.</p>`,
-            );
           } else if (session.metadata?.kind === "sale") {
             if (
               session.currency?.toUpperCase() !==
@@ -334,6 +328,7 @@ export function createApp(db, options = {}) {
             process.env.ADMIN_EMAIL,
             "New UniPOS approval request",
             `<p>${escapeHtml(body.business_name)} (${escapeHtml(body.email)}) requested access.</p><p>Categories: ${body.category_keys.map(escapeHtml).join(", ")}</p><p>Feature requests: ${requestedFeatures.map((feature) => escapeHtml(feature.name)).join(", ") || "None"}</p><p><a href="${url}/superadmin">Sign in to approve or reject</a></p>`,
+            "registration",
           );
         }
       });
@@ -410,38 +405,13 @@ export function createApp(db, options = {}) {
     }),
   );
   app.post(
-    "/api/auth/forgot",
-    registrationLimit,
-    asyncRoute(async (req, res) => {
-      const e = email.parse(req.body.email);
-      await transaction(db, async (c) => {
-        const { rows } = await c.query(
-          "SELECT * FROM users WHERE email=$1 AND status IN ('approved','active')",
-          [e],
-        );
-        if (rows[0]) {
-          const token = await oneTimeToken(c, rows[0], "reset", 1);
-          await mail(
-            c,
-            e,
-            "Reset your UniPOS password",
-            `<p><a href="${url}/?action=reset#${token}">Set a new password</a></p><p>This link expires in one hour.</p>`,
-          );
-        }
-      });
-      res.json({
-        message: "If the account is eligible, a reset email will be sent.",
-      });
-    }),
-  );
-  app.post(
     "/api/auth/password",
     loginLimit,
     asyncRoute(async (req, res) => {
       const b = z
         .object({
           token: z.string().regex(/^[a-f0-9]{64}$/),
-          purpose: z.enum(["activate", "reset"]),
+          purpose: z.literal("activate"),
           password,
         })
         .parse(req.body);
@@ -548,13 +518,6 @@ export function createApp(db, options = {}) {
               [req.user.id, body.module_key || null],
             )
           ).rows[0];
-        if (inserted.rows[0])
-          await mail(
-            c,
-            process.env.ADMIN_EMAIL,
-            "New UniPOS feature request",
-            `<p>${escapeHtml(req.user.business_name)} requested: ${escapeHtml(title)}.</p><p>Category: ${escapeHtml(body.category_key)}</p><p>${escapeHtml(body.description)}</p><p><a href="${url}/superadmin">Review in Super Admin</a></p>`,
-          );
         return saved;
       });
       res.status(201).json(request);
@@ -1258,26 +1221,6 @@ export function createApp(db, options = {}) {
     }),
   );
   app.post(
-    "/api/orders/:id/receipt",
-    retail,
-    asyncRoute(async (req, res) => {
-      const to = email.parse(req.body.email);
-      const { rows } = await db.query(
-        "SELECT * FROM orders WHERE id=$1 AND user_id=$2 AND status='paid'",
-        [uuid.parse(req.params.id), req.user.id],
-      );
-      if (!rows[0]) fail(404, "Paid order not found");
-      const o = rows[0];
-      await mail(
-        db,
-        to,
-        `${req.user.business_name} · Receipt`,
-        receiptHtml(o, req.user),
-      );
-      res.json({ message: "Receipt queued for delivery" });
-    }),
-  );
-  app.post(
     "/api/billing/checkout",
     account,
     asyncRoute(async (req, res) => {
@@ -1392,12 +1335,32 @@ export function createApp(db, options = {}) {
       res.json({ ok: true });
     }),
   );
+  app.delete(
+    "/api/admin/feature-requests/:id",
+    admin,
+    asyncRoute(async (req, res) => {
+      const id = uuid.parse(req.params.id);
+      await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "DELETE FROM feature_requests WHERE id=$1 RETURNING id",
+          [id],
+        );
+        if (!rows[0]) fail(404, "Feature request not found");
+        await c.query(
+          "INSERT INTO audit_log(id,actor_id,action,target_id) VALUES($1,$2,'delete_feature_request',$3)",
+          [randomUUID(), req.user.id, id],
+        );
+      });
+      res.json({ ok: true });
+    }),
+  );
   app.get(
     "/api/admin/businesses",
     admin,
     asyncRoute(async (req, res) => {
       const { rows } = await db.query(
         `SELECT u.id,u.email,u.business_name,u.currency,u.status,u.module_keys,u.license_expiry,u.created_at,
+                (u.password_hash IS NOT NULL) AS has_password,
                 COALESCE(ARRAY(SELECT a.category_key FROM business_category_assignments a WHERE a.user_id=u.id ORDER BY a.category_key),ARRAY[]::text[]) AS category_keys,
                 COALESCE(ARRAY(SELECT bm.module_key FROM business_modules bm WHERE bm.user_id=u.id AND bm.enabled=true ORDER BY bm.module_key),u.module_keys) AS enabled_module_keys
          FROM users u ORDER BY u.created_at DESC LIMIT 1000`,
@@ -1406,6 +1369,7 @@ export function createApp(db, options = {}) {
         rows.map((u) => ({
           ...publicUser(u),
           created_at: u.created_at,
+          has_password: u.has_password,
           category_keys: u.category_keys,
           enabled_module_keys: u.enabled_module_keys,
           display_status:
@@ -1519,13 +1483,7 @@ export function createApp(db, options = {}) {
         );
         if (b.email !== rows[0].email) {
           await c.query("DELETE FROM tokens WHERE user_id=$1", [id]);
-          await mail(
-            c,
-            rows[0].email,
-            "Your UniPOS business email was changed",
-            `<p>The owner email for ${escapeHtml(b.business_name)} was changed by an administrator to ${escapeHtml(b.email)}. If you did not expect this, contact your UniPOS administrator.</p>`,
-          );
-          if (rows[0].status === "approved") {
+          if (rows[0].status === "approved" && !rows[0].password_hash) {
             const token = await oneTimeToken(
               c,
               { ...rows[0], email: b.email },
@@ -1534,8 +1492,9 @@ export function createApp(db, options = {}) {
             await mail(
               c,
               b.email,
-              "Your UniPOS account email was updated",
-              `<p>Your business account email was updated.</p><p><a href="${url}/?action=activate#${token}">Set your password</a></p><p>This link expires in 24 hours.</p>`,
+              "Set your UniPOS password",
+              `<p>Your business account is approved. <a href="${url}/?action=activate#${token}">Set your password</a>.</p><p>This link expires in 24 hours. Contact the UniPOS administrator if you need a new setup link.</p>`,
+              "registration",
             );
           }
         }
@@ -1727,7 +1686,8 @@ export function createApp(db, options = {}) {
             c,
             u.email,
             "Welcome to UniPOS",
-            `<p>Your business has been approved.</p><p><a href="${url}/?action=activate#${token}">Activate your account</a></p><p>This link expires in 24 hours. If it expires, use the password reset page.</p>`,
+            `<p>Your business has been approved.</p><p><a href="${url}/?action=activate#${token}">Activate your account and set your password</a></p><p>This link expires in 24 hours. If it expires, contact the UniPOS administrator to request a new setup link.</p>`,
+            "registration",
           );
         }
         if (b.action === "reject") {
@@ -1738,6 +1698,7 @@ export function createApp(db, options = {}) {
             u.email,
             "Your UniPOS application",
             `<p>We are unable to approve your application at this time.</p><p>${escapeHtml(b.reason)}</p>`,
+            "registration",
           );
         }
         if (b.action === "extend") {
@@ -1770,6 +1731,97 @@ export function createApp(db, options = {}) {
           "INSERT INTO audit_log(id,actor_id,action,target_id) VALUES($1,$2,$3,$4)",
           [randomUUID(), req.user.id, b.action, id],
         );
+      });
+      res.json({ ok: true });
+    }),
+  );
+  app.post(
+    "/api/admin/businesses/:id/password-link",
+    admin,
+    asyncRoute(async (req, res) => {
+      const id = uuid.parse(req.params.id);
+      await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "SELECT * FROM users WHERE id=$1 FOR UPDATE",
+          [id],
+        );
+        const user = rows[0];
+        if (!user) fail(404, "Business not found");
+        if (!["approved", "active"].includes(user.status))
+          fail(409, "Only approved businesses can receive a password link");
+        if (user.password_hash)
+          fail(
+            409,
+            "This business already has a password; no reset email is available",
+          );
+        const token = await oneTimeToken(c, user, "activate");
+        await mail(
+          c,
+          user.email,
+          "Set your UniPOS password",
+          `<p>Your business account is approved.</p><p><a href="${url}/?action=activate#${token}">Set your password</a></p><p>This link expires in 24 hours.</p>`,
+          "registration",
+        );
+        await auditAdmin(c, req.user.id, "send_password_link", id);
+      });
+      res.json({ message: "Password setup link queued for email delivery." });
+    }),
+  );
+  app.delete(
+    "/api/admin/businesses/:id",
+    admin,
+    asyncRoute(async (req, res) => {
+      const id = uuid.parse(req.params.id);
+      const body = z
+        .object({ confirm_business_name: z.string().trim().min(2).max(120) })
+        .parse(req.body);
+      await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "SELECT id,email,business_name FROM users WHERE id=$1 FOR UPDATE",
+          [id],
+        );
+        const business = rows[0];
+        if (!business) fail(404, "Business not found");
+        if (body.confirm_business_name !== business.business_name)
+          fail(400, "Enter the exact business name to confirm deletion");
+        const pendingPayments = await c.query(
+          "SELECT 1 FROM orders WHERE user_id=$1 AND status='pending' AND payment_method='card' LIMIT 1",
+          [id],
+        );
+        if (pendingPayments.rowCount)
+          fail(
+            409,
+            "Resolve pending card payments before permanently deleting this business",
+          );
+
+        await c.query(
+          "INSERT INTO audit_log(id,actor_id,action,target_id) VALUES($1,$2,'delete_business',$3)",
+          [randomUUID(), req.user.id, id],
+        );
+        await c.query(
+          "DELETE FROM sessions WHERE subject_id=$1 AND kind='business'",
+          [id],
+        );
+        await c.query("DELETE FROM tokens WHERE user_id=$1", [id]);
+        await c.query(
+          "DELETE FROM mail_outbox WHERE recipient=$1 AND sent_at IS NULL",
+          [business.email],
+        );
+        await c.query("DELETE FROM reminder_log WHERE user_id=$1", [id]);
+        await c.query("DELETE FROM hotel_reservations WHERE user_id=$1", [id]);
+        await c.query(
+          "DELETE FROM restaurant_kitchen_tickets WHERE user_id=$1",
+          [id],
+        );
+        await c.query("UPDATE orders SET table_id=NULL WHERE user_id=$1", [id]);
+        await c.query("DELETE FROM restaurant_tables WHERE user_id=$1", [id]);
+        await c.query("DELETE FROM hotel_rooms WHERE user_id=$1", [id]);
+        await c.query("DELETE FROM orders WHERE user_id=$1", [id]);
+        await c.query("DELETE FROM products WHERE user_id=$1", [id]);
+        await c.query("DELETE FROM promotions WHERE user_id=$1", [id]);
+        await c.query("DELETE FROM license_payments WHERE user_id=$1", [id]);
+        await c.query("DELETE FROM module_licenses WHERE user_id=$1", [id]);
+        await c.query("DELETE FROM users WHERE id=$1", [id]);
       });
       res.json({ ok: true });
     }),
@@ -1858,7 +1910,4 @@ async function auditAdmin(db, actorId, action, businessId) {
     "INSERT INTO audit_log(id,actor_id,action,target_id) VALUES($1,$2,$3,$4)",
     [randomUUID(), actorId, action, businessId],
   );
-}
-function receiptHtml(o, u) {
-  return `<h2>${escapeHtml(u.business_name)}</h2><p>Receipt ${o.id} · ${new Date(o.timestamp).toISOString()}</p><ul>${o.items_json.map((i) => `<li>${escapeHtml(i.name)} × ${i.quantity} — ${((i.price * i.quantity) / 100).toFixed(2)}</li>`).join("")}</ul><p>Subtotal: ${(o.subtotal / 100).toFixed(2)}<br>Discount: ${(o.discount_amount / 100).toFixed(2)}<br><strong>Total: ${(o.total / 100).toFixed(2)} ${u.currency}</strong><br>Payment: ${o.payment_method}</p>`;
 }
