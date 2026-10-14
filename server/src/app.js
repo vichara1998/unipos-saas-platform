@@ -27,6 +27,7 @@ import {
   licensed,
 } from "./domain.js";
 import { mail, escapeHtml } from "./mail.js";
+import { businessFeatures, requireFeature } from "./features.js";
 const asyncRoute = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 export function createApp(db, options = {}) {
@@ -39,7 +40,8 @@ export function createApp(db, options = {}) {
       : null);
   const auth = authenticate(db, "business"),
     account = authenticate(db, "business", false),
-    admin = authenticate(db, "admin", false);
+    admin = authenticate(db, "admin", false),
+    retail = [auth, requireFeature(db, "retail")];
   app.set("trust proxy", process.env.NODE_ENV === "production" ? 1 : false);
   app.disable("x-powered-by");
   app.use(
@@ -413,8 +415,15 @@ export function createApp(db, options = {}) {
     }),
   );
   app.get(
+    "/api/features",
+    account,
+    asyncRoute(async (req, res) =>
+      res.json(await businessFeatures(db, req.user)),
+    ),
+  );
+  app.get(
     "/api/products",
-    auth,
+    retail,
     asyncRoute(async (req, res) => {
       const { rows } = await db.query(
         "SELECT * FROM products WHERE user_id=$1 ORDER BY name",
@@ -425,7 +434,7 @@ export function createApp(db, options = {}) {
   );
   app.post(
     "/api/products",
-    auth,
+    retail,
     asyncRoute(async (req, res) => {
       const p = productSchema.parse(req.body);
       const { rows } = await db.query(
@@ -446,7 +455,7 @@ export function createApp(db, options = {}) {
   );
   app.put(
     "/api/products/:id",
-    auth,
+    retail,
     asyncRoute(async (req, res) => {
       const id = uuid.parse(req.params.id),
         p = productSchema.parse(req.body);
@@ -469,7 +478,7 @@ export function createApp(db, options = {}) {
   );
   app.get(
     "/api/promotions",
-    auth,
+    retail,
     asyncRoute(async (req, res) =>
       res.json(
         (
@@ -483,7 +492,7 @@ export function createApp(db, options = {}) {
   );
   app.post(
     "/api/promotions",
-    auth,
+    retail,
     asyncRoute(async (req, res) => {
       const p = promoSchema.parse(req.body);
       res
@@ -500,7 +509,7 @@ export function createApp(db, options = {}) {
   );
   app.put(
     "/api/promotions/:id",
-    auth,
+    retail,
     asyncRoute(async (req, res) => {
       const p = promoSchema.parse(req.body);
       const { rows } = await db.query(
@@ -520,7 +529,7 @@ export function createApp(db, options = {}) {
   );
   app.get(
     "/api/orders",
-    auth,
+    retail,
     asyncRoute(async (req, res) =>
       res.json(
         (
@@ -534,7 +543,7 @@ export function createApp(db, options = {}) {
   );
   app.post(
     "/api/orders",
-    auth,
+    retail,
     asyncRoute(async (req, res) => {
       const b = orderSchema.parse(req.body);
       if (b.payment_method === "card" && !stripe)
@@ -655,7 +664,7 @@ export function createApp(db, options = {}) {
   );
   app.post(
     "/api/orders/:id/cancel",
-    auth,
+    retail,
     asyncRoute(async (req, res) => {
       const id = uuid.parse(req.params.id);
       await transaction(db, async (c) => {
@@ -684,7 +693,7 @@ export function createApp(db, options = {}) {
   );
   app.post(
     "/api/orders/:id/receipt",
-    auth,
+    retail,
     asyncRoute(async (req, res) => {
       const to = email.parse(req.body.email);
       const { rows } = await db.query(
