@@ -128,6 +128,42 @@ test("Modular schema seeds registry and backfills existing accounts idempotently
 test("Public industry options include hotel and restaurant recommendations", async () => {
   const options = await request(app).get("/api/industry-options");
   assert.equal(options.status, 200);
+  assert.deepEqual(
+    options.body.categories.map((category) => category.category_key).sort(),
+    [
+      "apparel",
+      "fitness",
+      "grocery",
+      "hotel",
+      "other",
+      "pharmacy",
+      "repair",
+      "restaurant",
+      "retail",
+      "salon",
+      "travel",
+      "wholesale",
+    ].sort(),
+  );
+  for (const [moduleKey, categoryKey] of [
+    ["grocery_tools", "grocery"],
+    ["hotel", "hotel"],
+    ["travel", "travel"],
+    ["pharmacy", "pharmacy"],
+    ["repair", "repair"],
+    ["fitness", "fitness"],
+    ["salon", "salon"],
+    ["restaurant", "restaurant"],
+  ]) {
+    assert.ok(
+      options.body.recommendations.some(
+        (module) =>
+          module.module_key === moduleKey &&
+          module.recommended_for.includes(categoryKey),
+      ),
+      `${moduleKey} should be recommended for ${categoryKey}`,
+    );
+  }
   assert.ok(
     options.body.categories.some(
       (category) => category.category_key === "hotel",
@@ -208,6 +244,41 @@ test("Registration defaults legacy clients to retail and validates selected requ
     "retail",
   );
   await db.query("DELETE FROM users WHERE id=$1", [legacyUser.id]);
+});
+test("Registration submits category-specific feature requests", async () => {
+  const registration = await mutation(request(app), "/api/auth/register", {
+    email: "pharmacy@shop.example",
+    business_name: "Community Pharmacy",
+    currency: "LKR",
+    category_keys: ["pharmacy"],
+    requested_module_keys: ["pharmacy"],
+    terms: true,
+  });
+  assert.equal(registration.status, 202);
+  const user = (
+    await db.query("SELECT id FROM users WHERE email=$1", [
+      "pharmacy@shop.example",
+    ])
+  ).rows[0];
+  assert.equal(
+    (
+      await db.query(
+        "SELECT category_key FROM business_category_assignments WHERE user_id=$1",
+        [user.id],
+      )
+    ).rows[0].category_key,
+    "pharmacy",
+  );
+  assert.deepEqual(
+    (
+      await db.query(
+        "SELECT module_key,status FROM feature_requests WHERE user_id=$1",
+        [user.id],
+      )
+    ).rows.map((feature) => [feature.module_key, feature.status]),
+    [["pharmacy", "pending"]],
+  );
+  await db.query("DELETE FROM users WHERE id=$1", [user.id]);
 });
 test("Anonymous users cannot access POS or admin; business token cannot enter admin", async () => {
   assert.equal((await request(app).get("/api/products")).status, 401);
@@ -357,6 +428,38 @@ test("Owners request category features instead of activating modules", async () 
     });
     assert.equal(duplicate.body.id, created.body.id);
     assert.equal((await owner.get("/api/feature-requests")).body.length, 1);
+    assert.equal(
+      (
+        await mutation(
+          owner,
+          `/api/admin/feature-requests/${created.body.id}`,
+          {},
+          "delete",
+        )
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await mutation(
+          administrator,
+          `/api/admin/feature-requests/${created.body.id}`,
+          {},
+          "delete",
+        )
+      ).status,
+      200,
+    );
+    assert.equal((await owner.get("/api/feature-requests")).body.length, 0);
+    assert.equal(
+      (
+        await db.query(
+          "SELECT action FROM audit_log WHERE target_id=$1 AND action='delete_feature_request'",
+          [created.body.id],
+        )
+      ).rowCount,
+      1,
+    );
   } finally {
     await mutation(
       owner,
@@ -710,7 +813,7 @@ test("Super Admin views business categories and enabled module assignments", asy
   assert.deepEqual(workspace.body.business.category_keys, ["retail"]);
   assert.deepEqual(workspace.body.business.enabled_module_keys, ["retail"]);
 });
-test("Super admin can manage tenant profile, products, promotions, and reversible access", async () => {
+test("Super admin manages businesses and can permanently delete their records", async () => {
   const businessId = randomUUID();
   await db.query(
     "INSERT INTO users(id,email,password_hash,business_name,currency,status,license_expiry) VALUES($1,$2,$3,$4,'LKR','active',$5)",
@@ -809,9 +912,40 @@ test("Super admin can manage tenant profile, products, promotions, and reversibl
   assert.equal(workspace.body.business.email, "managed@shop.example");
   assert.equal(workspace.body.products.length, 1);
   assert.equal(workspace.body.promotions.length, 1);
+  const orderId = randomUUID(),
+    roomId = randomUUID(),
+    tableId = randomUUID();
   await db.query(
     "INSERT INTO orders(id,user_id,client_id,items_json,subtotal,discount_amount,total,payment_method,status) VALUES($1,$2,$3,'[]',0,0,0,'cash','paid')",
-    [randomUUID(), businessId, randomUUID()],
+    [orderId, businessId, randomUUID()],
+  );
+  await db.query(
+    "INSERT INTO hotel_rooms(id,user_id,room_number,room_type,capacity,nightly_rate) VALUES($1,$2,'A-1','Standard',1,1000)",
+    [roomId, businessId],
+  );
+  await db.query(
+    "INSERT INTO hotel_reservations(id,user_id,room_id,guest_name,guest_phone,check_in,check_out,total_amount) VALUES($1,$2,$3,'Test guest','555-0100','2030-01-01','2030-01-02',1000)",
+    [randomUUID(), businessId, roomId],
+  );
+  await db.query(
+    "INSERT INTO restaurant_tables(id,user_id,label,seats) VALUES($1,$2,'Table 1',2)",
+    [tableId, businessId],
+  );
+  await db.query("UPDATE orders SET table_id=$1 WHERE id=$2", [
+    tableId,
+    orderId,
+  ]);
+  await db.query(
+    "INSERT INTO restaurant_kitchen_tickets(id,user_id,order_id,table_id) VALUES($1,$2,$3,$4)",
+    [randomUUID(), businessId, orderId, tableId],
+  );
+  await db.query(
+    "INSERT INTO sessions(id,subject_id,kind,expires_at) VALUES($1,$2,'business',$3)",
+    [randomUUID(), businessId, new Date(Date.now() + 86400000)],
+  );
+  await db.query(
+    "INSERT INTO mail_outbox(id,recipient,subject,html) VALUES($1,$2,'Queued test','<p>test</p>')",
+    [randomUUID(), "managed@shop.example"],
   );
   const currencyChange = await mutation(
     administrator,
@@ -828,11 +962,93 @@ test("Super admin can manage tenant profile, products, promotions, and reversibl
     (await administrator.get(path + "/workspace")).body.has_financial_history,
     true,
   );
-  await db.query("DELETE FROM orders WHERE user_id=$1", [businessId]);
-  await db.query("DELETE FROM products WHERE user_id=$1", [businessId]);
-  await db.query("DELETE FROM promotions WHERE user_id=$1", [businessId]);
-  await db.query("DELETE FROM audit_log WHERE target_id=$1", [businessId]);
-  await db.query("DELETE FROM users WHERE id=$1", [businessId]);
+  await db.query(
+    "INSERT INTO license_payments(id,user_id,stripe_payment_id,amount,module,expires_at) VALUES($1,$2,$3,1000,'base',$4)",
+    [randomUUID(), businessId, "payment_for_delete_test", new Date()],
+  );
+  assert.equal(
+    (
+      await mutation(
+        administrator,
+        path,
+        { confirm_business_name: "Wrong business name" },
+        "delete",
+      )
+    ).status,
+    400,
+  );
+  await db.query(
+    "INSERT INTO orders(id,user_id,client_id,items_json,subtotal,discount_amount,total,payment_method,status) VALUES($1,$2,$3,'[]',0,0,0,'card','pending')",
+    [randomUUID(), businessId, randomUUID()],
+  );
+  assert.equal(
+    (
+      await mutation(
+        administrator,
+        path,
+        { confirm_business_name: "Managed shop updated" },
+        "delete",
+      )
+    ).status,
+    409,
+  );
+  await db.query("DELETE FROM orders WHERE user_id=$1 AND status='pending'", [
+    businessId,
+  ]);
+  assert.equal(
+    (
+      await mutation(
+        administrator,
+        path,
+        { confirm_business_name: "Managed shop updated" },
+        "delete",
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await db.query("SELECT id FROM users WHERE id=$1", [businessId])).rowCount,
+    0,
+  );
+  for (const table of [
+    "products",
+    "promotions",
+    "orders",
+    "license_payments",
+    "hotel_rooms",
+    "hotel_reservations",
+    "restaurant_tables",
+    "restaurant_kitchen_tickets",
+    "sessions",
+  ])
+    assert.equal(
+      (
+        await db.query(
+          `SELECT id FROM ${table} WHERE ${
+            table === "sessions" ? "subject_id" : "user_id"
+          }=$1`,
+          [businessId],
+        )
+      ).rowCount,
+      0,
+    );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT id FROM mail_outbox WHERE recipient='managed@shop.example' AND sent_at IS NULL",
+      )
+    ).rowCount,
+    0,
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT action FROM audit_log WHERE target_id=$1 AND action='delete_business'",
+        [businessId],
+      )
+    ).rowCount,
+    1,
+  );
 });
 test("Origin check rejects cross-site state changes", async () => {
   assert.equal(
@@ -1064,6 +1280,84 @@ test("Admin approval creates hashed single-use activation link; password change 
   );
   assert.equal(claims.exp - claims.iat, 365 * 86400);
 });
+test("Registration with only business details defaults to retail and supports login after approval", async () => {
+  const email = "simple-registration@shop.example";
+  assert.equal(
+    (
+      await mutation(request(app), "/api/auth/register", {
+        email,
+        business_name: "Simple store",
+        currency: "LKR",
+        terms: true,
+      })
+    ).status,
+    202,
+  );
+  const user = (await db.query("SELECT * FROM users WHERE email=$1", [email]))
+    .rows[0];
+  assert.equal(
+    (
+      await db.query(
+        "SELECT category_key FROM business_category_assignments WHERE user_id=$1",
+        [user.id],
+      )
+    ).rows[0].category_key,
+    "retail",
+  );
+  assert.equal(
+    (
+      await mutation(request(app), "/api/auth/login", {
+        email,
+        password,
+      })
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await mutation(administrator, `/api/admin/businesses/${user.id}/action`, {
+        action: "approve",
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await mutation(
+        administrator,
+        `/api/admin/businesses/${user.id}/password-link`,
+        {},
+      )
+    ).status,
+    200,
+  );
+  const approvalEmail = (
+    await db.query(
+      "SELECT html FROM mail_outbox WHERE recipient=$1 ORDER BY created_at DESC LIMIT 1",
+      [email],
+    )
+  ).rows[0];
+  const token = approvalEmail.html.match(/#([a-f0-9]{64})/)[1];
+  assert.equal(
+    (
+      await mutation(request(app), "/api/auth/password", {
+        token,
+        purpose: "activate",
+        password,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await mutation(request(app), "/api/auth/login", {
+        email,
+        password,
+      })
+    ).status,
+    200,
+  );
+});
 test("Webhook requires signature, deduplicates licenses and does not activate rejected accounts", async () => {
   assert.equal(
     (await request(app).post("/api/stripe/webhook").send("{}")).status,
@@ -1176,7 +1470,7 @@ test("Logout revokes a captured session cookie", async () => {
     401,
   );
 });
-test("Password reset is one-use and revokes every existing device session", async () => {
+test("Email service only handles registration and approval messages", async () => {
   const agent = request.agent(app);
   assert.equal(
     (
@@ -1193,24 +1487,28 @@ test("Password reset is one-use and revokes every existing device session", asyn
         email: "owner@one.example",
       })
     ).status,
-    200,
+    404,
   );
-  const m = (
-    await db.query(
-      "SELECT * FROM mail_outbox WHERE recipient='owner@one.example' AND subject='Reset your UniPOS password' ORDER BY created_at DESC",
-    )
-  ).rows[0];
-  const token = m.html.match(/#([a-f0-9]{64})/)[1];
-  const b = { token, purpose: "reset", password: "Different-passphrase-2026" };
   assert.equal(
-    (await mutation(request(app), "/api/auth/password", b)).status,
-    200,
+    (await mutation(administrator, "/api/admin/email/test", {})).status,
+    404,
   );
-  assert.equal((await agent.get("/api/products")).status, 401);
-  assert.equal((await owner.get("/api/products")).status, 401);
+  const b = {
+    token: "a".repeat(64),
+    purpose: "reset",
+    password: "Different-passphrase-2026",
+  };
   assert.equal(
     (await mutation(request(app), "/api/auth/password", b)).status,
     400,
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT count(*)::int AS count FROM mail_outbox WHERE message_type <> 'registration'",
+      )
+    ).rows[0].count,
+    0,
   );
 });
 test("Card order remains pending until signed payment; expiry releases stock exactly once", async () => {
@@ -1251,7 +1549,7 @@ test("Card order remains pending until signed payment; expiry releases stock exa
     (
       await mutation(agent, "/api/auth/login", {
         email: "owner@one.example",
-        password: "Different-passphrase-2026",
+        password,
       })
     ).status,
     200,
@@ -1390,7 +1688,7 @@ test("Production rejects plaintext HTTP and sets Secure cookies on HTTPS", async
       .set("Origin", origin)
       .send({
         email: "owner@one.example",
-        password: "Different-passphrase-2026",
+        password,
       });
     assert.equal(r.status, 200);
     assert.match(r.headers["set-cookie"][0], /Secure/);
