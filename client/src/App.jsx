@@ -278,26 +278,60 @@ export function App() {
             </span>
           </div>
         </div>
-        <div className="nav-caption">WORKSPACE</div>
         <nav>
-          {(isAdmin
-            ? adminNav
-            : navForFeatures(active(user) ? features : [])
-          ).map(([n, I]) => (
-            <button
-              key={n}
-              className={page === n ? "selected" : ""}
-              onClick={() => {
-                if (n !== "Point of sale") setRestaurantTable(null);
-                setPage(n);
-                setMobile(false);
-              }}
-            >
-              <I size={19} />
-              {n}
-              {page === n && <span className="nav-dot" />}
-            </button>
-          ))}
+          {isAdmin ? (
+            <>
+              <div className="nav-caption">ADMINISTRATION</div>
+              {adminNav.map(([n, I]) => (
+                <button
+                  key={n}
+                  className={page === n ? "selected" : ""}
+                  onClick={() => {
+                    setPage(n);
+                    setMobile(false);
+                  }}
+                >
+                  <I size={19} />
+                  {n}
+                  {page === n && <span className="nav-dot" />}
+                </button>
+              ))}
+            </>
+          ) : (
+            (() => {
+              const sections = navForFeatures(active(user) ? features : []);
+              const renderLinks = (links) =>
+                links.map(([n, I]) => (
+                  <button
+                    key={n}
+                    className={page === n ? "selected" : ""}
+                    onClick={() => {
+                      if (n !== "Point of sale") setRestaurantTable(null);
+                      setPage(n);
+                      setMobile(false);
+                    }}
+                  >
+                    <I size={19} />
+                    {n}
+                    {page === n && <span className="nav-dot" />}
+                  </button>
+                ));
+              return (
+                <>
+                  <div className="nav-caption">WORKSPACE</div>
+                  {renderLinks(sections.workspace)}
+                  {sections.services.length > 0 && (
+                    <>
+                      <div className="nav-caption">SERVICES</div>
+                      {renderLinks(sections.services)}
+                    </>
+                  )}
+                  <div className="nav-caption">MANAGEMENT</div>
+                  {renderLinks(sections.management)}
+                </>
+              );
+            })()
+          )}
         </nav>
         <div className="sidebar-bottom">
           <div className="help-card">
