@@ -34,6 +34,19 @@ import {
 } from "./features.js";
 const asyncRoute = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
+async function ensureProductCategory(c, userId, name) {
+  const { rows } = await c.query(
+    "INSERT INTO product_categories(user_id,name) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING name",
+    [userId, name],
+  );
+  if (rows[0]) return rows[0].name;
+  const existing = await c.query(
+    "SELECT name FROM product_categories WHERE user_id=$1 AND lower(name)=lower($2) FOR KEY SHARE",
+    [userId, name],
+  );
+  if (!existing.rows[0]) fail(409, "Could not create the product category");
+  return existing.rows[0].name;
+}
 export function createApp(db, options = {}) {
   const app = express(),
     url = process.env.APP_URL || "http://localhost:5173";
@@ -920,6 +933,77 @@ export function createApp(db, options = {}) {
     }),
   );
   app.get(
+    "/api/product-categories",
+    retail,
+    asyncRoute(async (req, res) => {
+      const { rows } = await db.query(
+        "SELECT name FROM product_categories WHERE user_id=$1 ORDER BY lower(name),name",
+        [req.user.id],
+      );
+      res.json(rows.map((row) => row.name));
+    }),
+  );
+  app.post(
+    "/api/product-categories",
+    retail,
+    asyncRoute(async (req, res) => {
+      const { name } = z
+        .object({ name: z.string().trim().min(1).max(80) })
+        .parse(req.body);
+      try {
+        const category = await transaction(db, async (c) => {
+          const duplicate = await c.query(
+            "SELECT name FROM product_categories WHERE user_id=$1 AND lower(name)=lower($2)",
+            [req.user.id, name],
+          );
+          if (duplicate.rowCount) fail(409, "That category already exists");
+          const { rows } = await c.query(
+            "INSERT INTO product_categories(user_id,name) VALUES($1,$2) RETURNING name",
+            [req.user.id, name],
+          );
+          return rows[0].name;
+        });
+        res.status(201).json({ name: category });
+      } catch (error) {
+        if (error.code === "23505") fail(409, "That category already exists");
+        throw error;
+      }
+    }),
+  );
+  app.delete(
+    "/api/product-categories/:name",
+    retail,
+    asyncRoute(async (req, res) => {
+      const name = z.string().trim().min(1).max(80).parse(req.params.name);
+      try {
+        await transaction(db, async (c) => {
+          const products = await c.query(
+            "SELECT 1 FROM products WHERE user_id=$1 AND category=$2 LIMIT 1",
+            [req.user.id, name],
+          );
+          if (products.rowCount)
+            fail(
+              409,
+              "Move all products out of this category before removing it",
+            );
+          const removed = await c.query(
+            "DELETE FROM product_categories WHERE user_id=$1 AND name=$2 RETURNING name",
+            [req.user.id, name],
+          );
+          if (!removed.rowCount) fail(404, "Category not found");
+        });
+        res.json({ ok: true });
+      } catch (error) {
+        if (error.code === "23503")
+          fail(
+            409,
+            "Move all products out of this category before removing it",
+          );
+        throw error;
+      }
+    }),
+  );
+  app.get(
     "/api/products",
     retail,
     asyncRoute(async (req, res) => {
@@ -935,20 +1019,29 @@ export function createApp(db, options = {}) {
     retail,
     asyncRoute(async (req, res) => {
       const p = productSchema.parse(req.body);
-      const { rows } = await db.query(
-        "INSERT INTO products(id,user_id,name,category,price,stock,enabled,image) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",
-        [
-          randomUUID(),
-          req.user.id,
-          p.name,
-          p.category,
-          p.price,
-          p.stock,
-          p.enabled,
-          p.image,
-        ],
-      );
-      res.status(201).json(rows[0]);
+      const product = await transaction(db, async (c) => {
+        const category = await c.query(
+          "SELECT name FROM product_categories WHERE user_id=$1 AND name=$2 FOR KEY SHARE",
+          [req.user.id, p.category],
+        );
+        if (!category.rowCount)
+          fail(400, "Select a category from your category list");
+        const { rows } = await c.query(
+          "INSERT INTO products(id,user_id,name,category,price,stock,enabled,image) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",
+          [
+            randomUUID(),
+            req.user.id,
+            p.name,
+            p.category,
+            p.price,
+            p.stock,
+            p.enabled,
+            p.image,
+          ],
+        );
+        return rows[0];
+      });
+      res.status(201).json(product);
     }),
   );
   app.put(
@@ -957,21 +1050,35 @@ export function createApp(db, options = {}) {
     asyncRoute(async (req, res) => {
       const id = uuid.parse(req.params.id),
         p = productSchema.parse(req.body);
-      const { rows } = await db.query(
-        "UPDATE products SET name=$1,category=$2,price=$3,stock=$4,enabled=$5,image=$6,updated_at=now() WHERE id=$7 AND user_id=$8 RETURNING *",
-        [
-          p.name,
-          p.category,
-          p.price,
-          p.stock,
-          p.enabled,
-          p.image,
-          id,
-          req.user.id,
-        ],
-      );
-      if (!rows[0]) fail(404, "Product not found");
-      res.json(rows[0]);
+      const product = await transaction(db, async (c) => {
+        const ownedProduct = await c.query(
+          "SELECT 1 FROM products WHERE id=$1 AND user_id=$2",
+          [id, req.user.id],
+        );
+        if (!ownedProduct.rowCount) fail(404, "Product not found");
+        const category = await c.query(
+          "SELECT name FROM product_categories WHERE user_id=$1 AND name=$2 FOR KEY SHARE",
+          [req.user.id, p.category],
+        );
+        if (!category.rowCount)
+          fail(400, "Select a category from your category list");
+        const { rows } = await c.query(
+          "UPDATE products SET name=$1,category=$2,price=$3,stock=$4,enabled=$5,image=$6,updated_at=now() WHERE id=$7 AND user_id=$8 RETURNING *",
+          [
+            p.name,
+            p.category,
+            p.price,
+            p.stock,
+            p.enabled,
+            p.image,
+            id,
+            req.user.id,
+          ],
+        );
+        if (!rows[0]) fail(404, "Product not found");
+        return rows[0];
+      });
+      res.json(product);
     }),
   );
   app.get(
@@ -1535,6 +1642,7 @@ export function createApp(db, options = {}) {
       const p = productSchema.parse(req.body);
       const product = await transaction(db, async (c) => {
         await ensureBusiness(c, businessId);
+        p.category = await ensureProductCategory(c, businessId, p.category);
         const { rows } = await c.query(
           "INSERT INTO products(id,user_id,name,category,price,stock,enabled,image) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *",
           [
@@ -1562,6 +1670,7 @@ export function createApp(db, options = {}) {
       const productId = uuid.parse(req.params.productId);
       const p = productSchema.parse(req.body);
       const product = await transaction(db, async (c) => {
+        p.category = await ensureProductCategory(c, businessId, p.category);
         const { rows } = await c.query(
           "UPDATE products SET name=$1,category=$2,price=$3,stock=$4,enabled=$5,image=$6,updated_at=now() WHERE id=$7 AND user_id=$8 RETURNING *",
           [
