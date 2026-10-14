@@ -18,7 +18,7 @@ import {
 
 import { api, cache, queue } from "./storage.js";
 
-import { nav, active, money, date } from "./utils.js";
+import { nav, navForFeatures, active, money, date } from "./utils.js";
 
 import { Auth } from "./components/auth.jsx";
 
@@ -26,6 +26,7 @@ import { Admin } from "./components/admin.jsx";
 
 import { Account } from "./components/account.jsx";
 import { FeatureManagement } from "./components/features.jsx";
+import { HotelManagement } from "./components/hotel.jsx";
 import { Products, Promotions } from "./components/catalog.jsx";
 import { Orders } from "./components/orders.jsx";
 import { Overview, POS } from "./components/overview-pos.jsx";
@@ -48,6 +49,7 @@ export function App() {
     [stats, setStats] = useState(null),
     [pending, setPending] = useState([]),
     [busy, setBusy] = useState(false);
+  const [features, setFeatures] = useState([]);
   const notify = (m) => {
     setToast(m);
     setTimeout(() => setToast(""), 5500);
@@ -78,16 +80,19 @@ export function App() {
       } else {
         const a = await api("/account");
         setUser(a);
+        setFeatures([]);
         await cache.set("account", a);
         if (active(a)) {
-          const [p, pr, o] = await Promise.all([
+          const [p, pr, o, f] = await Promise.all([
             api("/products"),
             api("/promotions"),
             api("/orders"),
+            api("/features"),
           ]);
           setProducts(p);
           setPromos(pr);
           setOrders(o);
+          setFeatures(f.modules);
           await cache.set("catalog:" + a.id, { products: p, promos: pr });
         }
         setPending(await queue.all(a.id));
@@ -111,6 +116,7 @@ export function App() {
           const u = await cache.get("account");
           if (u && active(u)) {
             setUser(u);
+            setFeatures([]);
             const c = await cache.get("catalog:" + u.id);
             setProducts(c?.products || []);
             setPromos(c?.promos || []);
@@ -149,6 +155,21 @@ export function App() {
   useEffect(() => {
     if (online && user && !isAdmin) sync();
   }, [online, user?.id]);
+    useEffect(() => {
+      if (!user || isAdmin || !active(user)) return;
+      const refreshFeatures = () => {
+        if (document.visibilityState !== "visible") return;
+        api("/features")
+          .then((result) => setFeatures(result.modules))
+          .catch(() => {});
+      };
+      window.addEventListener("focus", refreshFeatures);
+      document.addEventListener("visibilitychange", refreshFeatures);
+      return () => {
+        window.removeEventListener("focus", refreshFeatures);
+        document.removeEventListener("visibilitychange", refreshFeatures);
+      };
+    }, [isAdmin, user?.id, user?.status, user?.license_expiry]);
   async function logout() {
     if (!online) {
       notify("Connect to the internet to revoke this device session securely.");
@@ -162,6 +183,7 @@ export function App() {
       setPromos([]);
       setOrders([]);
       setPending([]);
+      setFeatures([]);
     } catch (e) {
       notify(e.message);
     }
@@ -197,6 +219,7 @@ export function App() {
           admin={isAdmin}
           onLogin={async (u) => {
             await cache.clear();
+            setFeatures([]);
             setUser(u);
             await load(u);
           }}
@@ -233,7 +256,10 @@ export function App() {
         </div>
         <div className="nav-caption">WORKSPACE</div>
         <nav>
-          {(isAdmin ? adminNav : nav).map(([n, I]) => (
+          {(isAdmin
+            ? adminNav
+            : navForFeatures(active(user) ? features : [])
+          ).map(([n, I]) => (
             <button
               key={n}
               className={page === n ? "selected" : ""}
@@ -344,7 +370,11 @@ export function App() {
           ) : page === "Account" ? (
             <Account user={user} notify={notify} />
           ) : page === "Features" ? (
-            <FeatureManagement notify={notify} />
+            <FeatureManagement
+              notify={notify}
+              onFeaturesChange={setFeatures}
+              openModule={setPage}
+            />
           ) : !active(user) ? (
             <Empty
               title="Your workspace is ready"
@@ -366,6 +396,8 @@ export function App() {
               notify={notify}
               done={load}
             />
+          ) : page === "Hotel" ? (
+            <HotelManagement user={user} notify={notify} />
           ) : page === "Products" ? (
             <Products
               products={products}
