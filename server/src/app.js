@@ -45,7 +45,9 @@ export function createApp(db, options = {}) {
   const auth = authenticate(db, "business"),
     account = authenticate(db, "business", false),
     admin = authenticate(db, "admin", false),
-    retail = [auth, requireFeature(db, "retail")];
+    retail = [auth, requireFeature(db, "retail")],
+    hotel = [auth, requireFeature(db, "hotel")],
+    restaurant = [auth, requireFeature(db, "restaurant")];
   app.set("trust proxy", process.env.NODE_ENV === "production" ? 1 : false);
   app.disable("x-powered-by");
   app.use(
@@ -599,6 +601,357 @@ export function createApp(db, options = {}) {
     ),
   );
   app.get(
+    "/api/hotel/rooms",
+    hotel,
+    asyncRoute(async (req, res) => {
+      const { rows } = await db.query(
+        "SELECT * FROM hotel_rooms WHERE user_id=$1 ORDER BY room_number",
+        [req.user.id],
+      );
+      res.json(rows);
+    }),
+  );
+  app.post(
+    "/api/hotel/rooms",
+    hotel,
+    asyncRoute(async (req, res) => {
+      const room = z
+        .object({
+          room_number: z.string().trim().min(1).max(20),
+          room_type: z.string().trim().min(2).max(50),
+          capacity: z.number().int().min(1).max(50),
+          nightly_rate: z.number().int().min(0).max(1000000000),
+          status: z.enum(["ready", "maintenance"]).default("ready"),
+        })
+        .parse(req.body);
+      const { rows } = await db.query(
+        `INSERT INTO hotel_rooms(id,user_id,room_number,room_type,capacity,nightly_rate,status)
+         VALUES($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT(user_id,room_number) DO NOTHING RETURNING *`,
+        [
+          randomUUID(),
+          req.user.id,
+          room.room_number,
+          room.room_type,
+          room.capacity,
+          room.nightly_rate,
+          room.status,
+        ],
+      );
+      if (!rows[0]) fail(409, "A room with that number already exists");
+      res.status(201).json(rows[0]);
+    }),
+  );
+  app.put(
+    "/api/hotel/rooms/:id",
+    hotel,
+    asyncRoute(async (req, res) => {
+      const roomId = uuid.parse(req.params.id);
+      const room = z
+        .object({
+          room_number: z.string().trim().min(1).max(20),
+          room_type: z.string().trim().min(2).max(50),
+          capacity: z.number().int().min(1).max(50),
+          nightly_rate: z.number().int().min(0).max(1000000000),
+          status: z.enum(["ready", "maintenance"]),
+        })
+        .parse(req.body);
+      const updated = await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "SELECT id FROM hotel_rooms WHERE id=$1 AND user_id=$2 FOR UPDATE",
+          [roomId, req.user.id],
+        );
+        if (!rows[0]) fail(404, "Room not found");
+        const duplicate = await c.query(
+          "SELECT 1 FROM hotel_rooms WHERE user_id=$1 AND room_number=$2 AND id<>$3",
+          [req.user.id, room.room_number, roomId],
+        );
+        if (duplicate.rowCount)
+          fail(409, "A room with that number already exists");
+        if (room.status === "maintenance") {
+          const active = await c.query(
+            `SELECT 1 FROM hotel_reservations
+             WHERE room_id=$1 AND user_id=$2 AND status IN ('booked','checked_in')
+               AND check_out>=CURRENT_DATE LIMIT 1`,
+            [roomId, req.user.id],
+          );
+          if (active.rowCount)
+            fail(
+              409,
+              "A room with an upcoming or active stay cannot enter maintenance",
+            );
+        }
+        return (
+          await c.query(
+            `UPDATE hotel_rooms
+             SET room_number=$1,room_type=$2,capacity=$3,nightly_rate=$4,status=$5,updated_at=now()
+             WHERE id=$6 AND user_id=$7 RETURNING *`,
+            [
+              room.room_number,
+              room.room_type,
+              room.capacity,
+              room.nightly_rate,
+              room.status,
+              roomId,
+              req.user.id,
+            ],
+          )
+        ).rows[0];
+      });
+      res.json(updated);
+    }),
+  );
+  app.get(
+    "/api/hotel/reservations",
+    hotel,
+    asyncRoute(async (req, res) => {
+      const { rows } = await db.query(
+        `SELECT r.*,room.room_number,room.room_type
+         FROM hotel_reservations r
+         JOIN hotel_rooms room ON room.id=r.room_id AND room.user_id=r.user_id
+         WHERE r.user_id=$1 ORDER BY r.check_in DESC,r.created_at DESC LIMIT 500`,
+        [req.user.id],
+      );
+      res.json(rows);
+    }),
+  );
+  app.post(
+    "/api/hotel/reservations",
+    hotel,
+    asyncRoute(async (req, res) => {
+      const body = z
+        .object({
+          room_id: uuid,
+          guest_name: z.string().trim().min(2).max(120),
+          guest_email: email.optional().nullable().default(null),
+          guest_phone: z.string().trim().min(5).max(40),
+          check_in: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          check_out: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          deposit_amount: z.number().int().min(0).max(2000000000).default(0),
+        })
+        .parse(req.body);
+      const start = Date.parse(`${body.check_in}T00:00:00Z`),
+        end = Date.parse(`${body.check_out}T00:00:00Z`),
+        nights = (end - start) / 86400000;
+      if (
+        !Number.isFinite(start) ||
+        !Number.isFinite(end) ||
+        new Date(start).toISOString().slice(0, 10) !== body.check_in ||
+        new Date(end).toISOString().slice(0, 10) !== body.check_out ||
+        !Number.isInteger(nights) ||
+        nights < 1 ||
+        nights > 365
+      )
+        fail(400, "Check-out must be 1 to 365 nights after check-in");
+      const reservation = await transaction(db, async (c) => {
+        const { rows: rooms } = await c.query(
+          "SELECT * FROM hotel_rooms WHERE id=$1 AND user_id=$2 FOR UPDATE",
+          [body.room_id, req.user.id],
+        );
+        const room = rooms[0];
+        if (!room) fail(404, "Room not found");
+        if (room.status !== "ready") fail(409, "Room is under maintenance");
+        const conflicts = await c.query(
+          `SELECT 1 FROM hotel_reservations
+           WHERE room_id=$1 AND user_id=$2 AND status IN ('booked','checked_in')
+             AND check_in<$4::date AND check_out>$3::date LIMIT 1`,
+          [body.room_id, req.user.id, body.check_in, body.check_out],
+        );
+        if (conflicts.rowCount)
+          fail(409, "Room already has a reservation for those dates");
+        const total = room.nightly_rate * nights;
+        if (!Number.isSafeInteger(total) || total > 2000000000)
+          fail(400, "Reservation total exceeds the supported limit");
+        if (body.deposit_amount > total)
+          fail(400, "Deposit cannot exceed the reservation total");
+        return (
+          await c.query(
+            `INSERT INTO hotel_reservations(
+               id,user_id,room_id,guest_name,guest_email,guest_phone,
+               check_in,check_out,total_amount,deposit_amount
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+            [
+              randomUUID(),
+              req.user.id,
+              body.room_id,
+              body.guest_name,
+              body.guest_email,
+              body.guest_phone,
+              body.check_in,
+              body.check_out,
+              total,
+              body.deposit_amount,
+            ],
+          )
+        ).rows[0];
+      });
+      res.status(201).json(reservation);
+    }),
+  );
+  app.put(
+    "/api/hotel/reservations/:id/status",
+    hotel,
+    asyncRoute(async (req, res) => {
+      const reservationId = uuid.parse(req.params.id);
+      const { status } = z
+        .object({ status: z.enum(["checked_in", "checked_out", "cancelled"]) })
+        .parse(req.body);
+      const updated = await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "SELECT * FROM hotel_reservations WHERE id=$1 AND user_id=$2 FOR UPDATE",
+          [reservationId, req.user.id],
+        );
+        const reservation = rows[0];
+        if (!reservation) fail(404, "Reservation not found");
+        const allowed =
+          reservation.status === "booked"
+            ? ["checked_in", "cancelled"]
+            : reservation.status === "checked_in"
+              ? ["checked_out"]
+              : [];
+        if (!allowed.includes(status))
+          fail(409, "That reservation status change is not allowed");
+        return (
+          await c.query(
+            "UPDATE hotel_reservations SET status=$1,updated_at=now() WHERE id=$2 AND user_id=$3 RETURNING *",
+            [status, reservationId, req.user.id],
+          )
+        ).rows[0];
+      });
+      res.json(updated);
+    }),
+  );
+  app.get(
+    "/api/restaurant/tables",
+    restaurant,
+    asyncRoute(async (req, res) => {
+      const { rows } = await db.query(
+        "SELECT * FROM restaurant_tables WHERE user_id=$1 ORDER BY label",
+        [req.user.id],
+      );
+      res.json(rows);
+    }),
+  );
+  app.post(
+    "/api/restaurant/tables",
+    restaurant,
+    asyncRoute(async (req, res) => {
+      const table = z
+        .object({
+          label: z.string().trim().min(1).max(30),
+          seats: z.number().int().min(1).max(100),
+        })
+        .parse(req.body);
+      const { rows } = await db.query(
+        `INSERT INTO restaurant_tables(id,user_id,label,seats)
+         VALUES($1,$2,$3,$4) ON CONFLICT(user_id,label) DO NOTHING RETURNING *`,
+        [randomUUID(), req.user.id, table.label, table.seats],
+      );
+      if (!rows[0]) fail(409, "A table with that label already exists");
+      res.status(201).json(rows[0]);
+    }),
+  );
+  app.put(
+    "/api/restaurant/tables/:id",
+    restaurant,
+    asyncRoute(async (req, res) => {
+      const tableId = uuid.parse(req.params.id);
+      const body = z
+        .object({
+          label: z.string().trim().min(1).max(30),
+          seats: z.number().int().min(1).max(100),
+          status: z.enum(["available", "reserved", "maintenance"]),
+        })
+        .parse(req.body);
+      const updated = await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "SELECT status FROM restaurant_tables WHERE id=$1 AND user_id=$2 FOR UPDATE",
+          [tableId, req.user.id],
+        );
+        if (!rows[0]) fail(404, "Table not found");
+        if (rows[0].status === "occupied")
+          fail(409, "A table with an active kitchen ticket cannot be changed");
+        const duplicate = await c.query(
+          "SELECT 1 FROM restaurant_tables WHERE user_id=$1 AND label=$2 AND id<>$3",
+          [req.user.id, body.label, tableId],
+        );
+        if (duplicate.rowCount)
+          fail(409, "A table with that label already exists");
+        return (
+          await c.query(
+            `UPDATE restaurant_tables SET label=$1,seats=$2,status=$3,updated_at=now()
+             WHERE id=$4 AND user_id=$5 RETURNING *`,
+            [body.label, body.seats, body.status, tableId, req.user.id],
+          )
+        ).rows[0];
+      });
+      res.json(updated);
+    }),
+  );
+  app.get(
+    "/api/restaurant/kitchen-tickets",
+    restaurant,
+    asyncRoute(async (req, res) => {
+      const { rows } = await db.query(
+        `SELECT k.*,t.label AS table_label,o.items_json,o.total,o.timestamp
+         FROM restaurant_kitchen_tickets k
+         JOIN restaurant_tables t ON t.id=k.table_id AND t.user_id=k.user_id
+         JOIN orders o ON o.id=k.order_id AND o.user_id=k.user_id
+         WHERE k.user_id=$1 ORDER BY k.created_at DESC LIMIT 200`,
+        [req.user.id],
+      );
+      res.json(rows);
+    }),
+  );
+  app.put(
+    "/api/restaurant/kitchen-tickets/:id/status",
+    restaurant,
+    asyncRoute(async (req, res) => {
+      const ticketId = uuid.parse(req.params.id);
+      const { status } = z
+        .object({
+          status: z.enum(["preparing", "ready", "served", "cancelled"]),
+        })
+        .parse(req.body);
+      const ticket = await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "SELECT * FROM restaurant_kitchen_tickets WHERE id=$1 AND user_id=$2 FOR UPDATE",
+          [ticketId, req.user.id],
+        );
+        const current = rows[0];
+        if (!current) fail(404, "Kitchen ticket not found");
+        const allowed = {
+          queued: ["preparing", "cancelled"],
+          preparing: ["ready", "cancelled"],
+          ready: ["served"],
+          served: [],
+          cancelled: [],
+        };
+        if (!allowed[current.status].includes(status))
+          fail(409, "That kitchen ticket transition is not allowed");
+        const updated = (
+          await c.query(
+            "UPDATE restaurant_kitchen_tickets SET status=$1,updated_at=now() WHERE id=$2 AND user_id=$3 RETURNING *",
+            [status, ticketId, req.user.id],
+          )
+        ).rows[0];
+        if (["served", "cancelled"].includes(status)) {
+          const active = await c.query(
+            "SELECT 1 FROM restaurant_kitchen_tickets WHERE table_id=$1 AND user_id=$2 AND status NOT IN ('served','cancelled') LIMIT 1",
+            [current.table_id, req.user.id],
+          );
+          if (!active.rowCount)
+            await c.query(
+              "UPDATE restaurant_tables SET status='available',updated_at=now() WHERE id=$1 AND user_id=$2",
+              [current.table_id, req.user.id],
+            );
+        }
+        return updated;
+      });
+      res.json(ticket);
+    }),
+  );
+  app.get(
     "/api/products",
     retail,
     asyncRoute(async (req, res) => {
@@ -720,9 +1073,22 @@ export function createApp(db, options = {}) {
   );
   app.post(
     "/api/orders",
-    retail,
+    auth,
     asyncRoute(async (req, res) => {
       const b = orderSchema.parse(req.body);
+      const { modules } = await businessFeatures(db, req.user);
+      const requiredModule = b.table_id ? "restaurant" : "retail";
+      if (
+        !modules.some(
+          (module) => module.module_key === requiredModule && module.enabled,
+        )
+      )
+        fail(
+          403,
+          `The ${requiredModule} feature is not enabled for this business`,
+        );
+      if (b.table_id && b.payment_method !== "cash")
+        fail(409, "Dine-in table checkout currently supports cash only");
       if (b.payment_method === "card" && !stripe)
         fail(503, "Card payments require Stripe configuration");
       const order = await transaction(db, async (c) => {
@@ -739,6 +1105,17 @@ export function createApp(db, options = {}) {
           [req.user.id, b.client_id],
         );
         if (existing.rows[0]) return existing.rows[0];
+        let table = null;
+        if (b.table_id) {
+          const { rows: tables } = await c.query(
+            "SELECT * FROM restaurant_tables WHERE id=$1 AND user_id=$2 FOR UPDATE",
+            [b.table_id, req.user.id],
+          );
+          table = tables[0];
+          if (!table) fail(404, "Restaurant table not found");
+          if (table.status !== "available")
+            fail(409, "Restaurant table is not available");
+        }
         const { rows } = await c.query(
           "SELECT * FROM products WHERE user_id=$1 AND id=ANY($2::uuid[]) AND enabled=true ORDER BY id FOR UPDATE",
           [req.user.id, b.items.map((i) => i.id)],
@@ -780,7 +1157,7 @@ export function createApp(db, options = {}) {
             [i.quantity, i.id, req.user.id],
           );
         const { rows: saved } = await c.query(
-          "INSERT INTO orders(id,user_id,client_id,items_json,subtotal,discount_amount,total,payment_method,cash_received,promo_id,status) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *",
+          "INSERT INTO orders(id,user_id,client_id,items_json,subtotal,discount_amount,total,payment_method,cash_received,promo_id,status,table_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *",
           [
             randomUUID(),
             req.user.id,
@@ -793,8 +1170,20 @@ export function createApp(db, options = {}) {
             b.cash_received,
             b.promo_id,
             b.payment_method === "cash" ? "paid" : "pending",
+            b.table_id,
           ],
         );
+        if (table) {
+          await c.query(
+            "UPDATE restaurant_tables SET status='occupied',updated_at=now() WHERE id=$1 AND user_id=$2",
+            [table.id, req.user.id],
+          );
+          await c.query(
+            `INSERT INTO restaurant_kitchen_tickets(id,user_id,order_id,table_id)
+             VALUES($1,$2,$3,$4)`,
+            [randomUUID(), req.user.id, saved[0].id, table.id],
+          );
+        }
         return saved[0];
       });
       if (order.payment_method === "card" && order.status === "pending") {
@@ -948,6 +1337,41 @@ export function createApp(db, options = {}) {
         })
         .parse(req.body);
       await transaction(db, async (c) => {
+        const { rows: currentRows } = await c.query(
+          "SELECT * FROM feature_requests WHERE id=$1 FOR UPDATE",
+          [id],
+        );
+        const current = currentRows[0];
+        if (!current) fail(404, "Feature request not found");
+        if (current.status === "approved" && body.status !== "approved")
+          fail(409, "Approved requests cannot be reopened");
+        if (body.status === "approved" && current.module_key) {
+          const { rows: modules } = await c.query(
+            "SELECT module_key,published FROM module_definitions WHERE module_key=$1",
+            [current.module_key],
+          );
+          if (!modules[0]?.published)
+            fail(409, "This module is not implemented and published yet");
+          const { rows: dependencies } = await c.query(
+            "SELECT requires_module_key FROM module_dependencies WHERE module_key=$1",
+            [current.module_key],
+          );
+          for (const dependency of dependencies) {
+            const assigned = await c.query(
+              "SELECT 1 FROM business_modules WHERE user_id=$1 AND module_key=$2 AND enabled=true",
+              [current.user_id, dependency.requires_module_key],
+            );
+            if (!assigned.rowCount)
+              fail(409, `Grant ${dependency.requires_module_key} first`);
+          }
+          await c.query(
+            `INSERT INTO business_modules(user_id,module_key,enabled,source,activated_at,deactivated_at)
+             VALUES($1,$2,true,'admin',now(),NULL)
+             ON CONFLICT(user_id,module_key) DO UPDATE
+             SET enabled=true,source='admin',activated_at=now(),deactivated_at=NULL`,
+            [current.user_id, current.module_key],
+          );
+        }
         const { rows } = await c.query(
           `UPDATE feature_requests
            SET status=$1,admin_note=NULLIF($2,''),updated_at=now(),
@@ -955,7 +1379,6 @@ export function createApp(db, options = {}) {
            WHERE id=$4 RETURNING user_id`,
           [body.status, body.admin_note, req.user.id, id],
         );
-        if (!rows[0]) fail(404, "Feature request not found");
         await c.query(
           "INSERT INTO audit_log(id,actor_id,action,target_id) VALUES($1,$2,$3,$4)",
           [
