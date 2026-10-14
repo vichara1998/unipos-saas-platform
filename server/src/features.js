@@ -42,7 +42,7 @@ export async function businessFeatures(db, user) {
     ),
     db.query(
       `SELECT d.module_key,d.version,d.name,d.description,d.access_type,
-              d.published,d.config_schema,bm.enabled,bm.settings,ml.expires_at,
+              d.published,d.config_schema,bm.enabled,bm.source,bm.settings,ml.expires_at,
               ARRAY(
                 SELECT r.category_key FROM module_category_recommendations r
                 WHERE r.module_key=d.module_key ORDER BY r.category_key
@@ -54,7 +54,7 @@ export async function businessFeatures(db, user) {
        LEFT JOIN module_licenses ml ON ml.module=d.module_key AND ml.user_id=$1 AND ml.expires_at>now()
        LEFT JOIN module_dependencies dep ON dep.module_key=d.module_key
        WHERE d.published=true
-       GROUP BY d.module_key,bm.enabled,bm.settings,ml.expires_at
+      GROUP BY d.module_key,bm.enabled,bm.source,bm.settings,ml.expires_at
        ORDER BY d.name`,
       [user.id],
     ),
@@ -90,7 +90,10 @@ export async function businessFeatures(db, user) {
         ...module,
         configured: module.enabled === true,
         enabled: false,
-        entitled: module.access_type === "core" || Boolean(module.expires_at),
+        entitled:
+          module.access_type === "core" ||
+          Boolean(module.expires_at) ||
+          module.source === "admin",
       },
     ]),
   );
