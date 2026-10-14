@@ -893,6 +893,139 @@ td small {
 .table-wrap {
   overflow: auto;
 }
+.product-list-controls,
+.product-view-select {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.product-view-select {
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.product-view-select select {
+  min-width: 170px;
+}
+.product-browser {
+  display: grid;
+  padding: 18px;
+  gap: 14px;
+}
+.product-browser-item {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.product-browser-info {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+}
+.product-browser-info strong,
+.product-browser-info > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.product-browser-info strong {
+  font-size: 12px;
+}
+.product-browser-info > span {
+  color: var(--muted);
+  font-size: 10px;
+}
+.product-browser-info b {
+  color: var(--green);
+  font-size: 12px;
+}
+.product-browser-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 12px 10px;
+}
+.product-browser-extra-large {
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+}
+.product-browser-extra-large .product-art {
+  height: 175px;
+}
+.product-browser-large {
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+}
+.product-browser-large .product-art {
+  height: 130px;
+}
+.product-browser-medium {
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+}
+.product-browser-medium .product-art {
+  height: 90px;
+}
+.product-browser-small {
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 10px;
+}
+.product-browser-small .product-art {
+  height: 62px;
+}
+.product-browser-small .product-browser-info {
+  padding: 8px;
+  gap: 3px;
+}
+.product-browser-small .product-browser-info strong {
+  font-size: 10px;
+}
+.product-browser-small .product-browser-info > span {
+  font-size: 9px;
+}
+.product-browser-small .product-browser-info b {
+  font-size: 11px;
+}
+.product-browser-small .product-browser-actions {
+  padding: 0 8px 7px;
+}
+.product-browser-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  padding: 0;
+}
+.product-browser-list .product-browser-item {
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 18px;
+  border-width: 0 0 1px;
+  border-radius: 0;
+}
+.product-browser-list .product-art {
+  width: 52px;
+  height: 52px;
+  flex: 0 0 52px;
+  border-radius: 6px;
+}
+.product-browser-list .product-art span {
+  display: none;
+}
+.product-browser-list .product-browser-info {
+  display: grid;
+  grid-template-columns: minmax(100px, 1.5fr) minmax(80px, 1fr) auto minmax(90px, 1fr);
+  align-items: center;
+  flex: 1;
+  gap: 12px;
+  padding: 0;
+}
+.product-browser-list .product-browser-actions {
+  gap: 14px;
+  padding: 0;
+}
 .product-cell {
   display: flex;
   align-items: center;
@@ -1608,6 +1741,27 @@ footer > span:last-child {
   font-size: 10px;
   line-height: 1.45;
 }
+.category-add-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+.category-add-form .field {
+  flex: 1;
+  margin-bottom: 0;
+}
+.category-manage-list {
+  margin-top: 20px;
+}
+.category-manage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
 .auth-card h2 {
   font-size: 29px;
   margin: 14px 0 12px;
@@ -1933,12 +2087,40 @@ footer > span:last-child {
   }
   .panel-toolbar {
     padding: 15px;
+    flex-wrap: wrap;
   }
   .panel-toolbar > .subtle {
     display: none;
   }
-  .panel-toolbar select {
-    max-width: 100px;
+  .panel-toolbar .search {
+    max-width: none;
+  }
+  .product-list-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .product-list-controls .subtle {
+    display: inline;
+  }
+  .panel-toolbar .product-view-select select {
+    width: auto;
+    max-width: none;
+  }
+  .product-browser-list .product-browser-item {
+    gap: 9px;
+    padding: 10px 12px;
+  }
+  .product-browser-list .product-art {
+    width: 44px;
+    height: 44px;
+    flex-basis: 44px;
+  }
+  .product-browser-list .product-browser-info {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 5px 8px;
+  }
+  .product-browser-list .product-browser-actions {
+    gap: 5px;
   }
   .account-grid {
     gap: 18px;
