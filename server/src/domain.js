@@ -42,6 +42,7 @@ export const promoSchema = z
 export const orderSchema = z
   .object({
     client_id: uuid,
+    table_id: uuid.nullable().default(null),
     items: z
       .array(
         z.object({ id: uuid, quantity: z.number().int().min(1).max(1000) }),
