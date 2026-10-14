@@ -139,6 +139,16 @@ export function Orders({ orders, pending, user, reload, notify }) {
 }
 
 export function ReceiptModal({ order: o, user, close }) {
+  function printReceipt() {
+    const body = document.body;
+    body.classList.add("printing-receipt");
+    window.addEventListener(
+      "afterprint",
+      () => body.classList.remove("printing-receipt"),
+      { once: true },
+    );
+    window.print();
+  }
   return (
     <Modal title="Order receipt" close={close}>
       <div className="receipt-paper" id="receipt-print">
@@ -181,7 +191,7 @@ export function ReceiptModal({ order: o, user, close }) {
         )}
         <p>Thank you for shopping with us.</p>
       </div>
-      <button className="secondary full" onClick={() => window.print()}>
+      <button className="secondary full" onClick={printReceipt}>
         <Printer size={17} /> Print receipt
       </button>
     </Modal>
