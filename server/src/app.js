@@ -27,7 +27,11 @@ import {
   licensed,
 } from "./domain.js";
 import { mail, escapeHtml } from "./mail.js";
-import { businessFeatures, requireFeature } from "./features.js";
+import {
+  businessFeatures,
+  industryOptions,
+  requireFeature,
+} from "./features.js";
 const asyncRoute = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 export function createApp(db, options = {}) {
@@ -248,6 +252,10 @@ export function createApp(db, options = {}) {
         : { ok: true, expectedOrigin: new URL(url).origin },
     ),
   );
+  app.get(
+    "/api/industry-options",
+    asyncRoute(async (req, res) => res.json(await industryOptions(db))),
+  );
   app.post(
     "/api/auth/register",
     registrationLimit,
@@ -262,21 +270,70 @@ export function createApp(db, options = {}) {
           email,
           business_name: z.string().trim().min(2).max(120),
           currency: z.enum(["LKR", "USD"]),
+          category_keys: z
+            .array(z.string().regex(/^[a-z][a-z0-9_]{1,39}$/))
+            .min(1)
+            .max(12)
+            .refine((values) => new Set(values).size === values.length)
+            .optional()
+            .default(["retail"]),
+          requested_module_keys: z
+            .array(z.string().regex(/^[a-z][a-z0-9_]{1,79}$/))
+            .max(12)
+            .refine((values) => new Set(values).size === values.length)
+            .optional()
+            .default([]),
           terms: z.literal(true),
         })
         .parse(req.body);
       await transaction(db, async (c) => {
+        const { rows: validCategories } = await c.query(
+          "SELECT category_key FROM business_categories WHERE category_key=ANY($1::text[]) AND enabled=true",
+          [body.category_keys],
+        );
+        if (validCategories.length !== body.category_keys.length)
+          fail(400, "One or more business categories are unavailable");
+        const { rows: requestedFeatures } = await c.query(
+          `SELECT d.module_key,d.name,MIN(r.category_key) AS category_key
+           FROM module_definitions d
+           JOIN module_category_recommendations r ON r.module_key=d.module_key
+           WHERE d.module_key=ANY($1::text[]) AND d.access_type='paid'
+             AND r.category_key=ANY($2::text[])
+           GROUP BY d.module_key,d.name`,
+          [body.requested_module_keys, body.category_keys],
+        );
+        if (requestedFeatures.length !== body.requested_module_keys.length)
+          fail(400, "Select feature requests recommended for your categories");
         const { rows } = await c.query(
           "INSERT INTO users(id,email,business_name,currency) VALUES($1,$2,$3,$4) ON CONFLICT(email) DO NOTHING RETURNING *",
           [randomUUID(), body.email, body.business_name, body.currency],
         );
-        if (rows[0])
+        if (rows[0]) {
+          for (const category of body.category_keys)
+            await c.query(
+              "INSERT INTO business_category_assignments(user_id,category_key) VALUES($1,$2)",
+              [rows[0].id, category],
+            );
+          for (const feature of requestedFeatures)
+            await c.query(
+              `INSERT INTO feature_requests(id,user_id,category_key,module_key,title)
+               VALUES($1,$2,$3,$4,$5)
+               ON CONFLICT(user_id,module_key) WHERE module_key IS NOT NULL AND status IN ('pending','reviewing') DO NOTHING`,
+              [
+                randomUUID(),
+                rows[0].id,
+                feature.category_key,
+                feature.module_key,
+                feature.name,
+              ],
+            );
           await mail(
             c,
             process.env.ADMIN_EMAIL,
             "New UniPOS approval request",
-            `<p>${escapeHtml(body.business_name)} (${escapeHtml(body.email)}) requested access.</p><p><a href="${url}/superadmin">Sign in to approve or reject</a></p>`,
+            `<p>${escapeHtml(body.business_name)} (${escapeHtml(body.email)}) requested access.</p><p>Categories: ${body.category_keys.map(escapeHtml).join(", ")}</p><p>Feature requests: ${requestedFeatures.map((feature) => escapeHtml(feature.name)).join(", ") || "None"}</p><p><a href="${url}/superadmin">Sign in to approve or reject</a></p>`,
           );
+        }
       });
       res.status(202).json({
         message:
@@ -421,6 +478,86 @@ export function createApp(db, options = {}) {
       res.json(await businessFeatures(db, req.user)),
     ),
   );
+  app.get(
+    "/api/feature-requests",
+    account,
+    asyncRoute(async (req, res) =>
+      res.json((await businessFeatures(db, req.user)).requests),
+    ),
+  );
+  app.post(
+    "/api/feature-requests",
+    account,
+    registrationLimit,
+    asyncRoute(async (req, res) => {
+      const body = z
+        .object({
+          category_key: z.string().regex(/^[a-z][a-z0-9_]{1,39}$/),
+          module_key: z
+            .string()
+            .regex(/^[a-z][a-z0-9_]{1,79}$/)
+            .optional(),
+          title: z.string().trim().min(3).max(120).optional(),
+          description: z.string().trim().max(1000).default(""),
+        })
+        .refine((value) => value.module_key || value.title, {
+          message: "A module or feature title is required",
+        })
+        .parse(req.body);
+      const request = await transaction(db, async (c) => {
+        const { rows: categories } = await c.query(
+          "SELECT category_key FROM business_category_assignments WHERE user_id=$1 AND category_key=$2",
+          [req.user.id, body.category_key],
+        );
+        if (!categories[0]) fail(400, "Select one of your business categories");
+        let title = body.title;
+        if (body.module_key) {
+          const { rows: features } = await c.query(
+            `SELECT d.name FROM module_definitions d
+             JOIN module_category_recommendations r ON r.module_key=d.module_key
+             WHERE d.module_key=$1 AND d.access_type='paid' AND r.category_key=$2`,
+            [body.module_key, body.category_key],
+          );
+          if (!features[0])
+            fail(400, "That module is not recommended for this category");
+          title ||= features[0].name;
+        }
+        const inserted = await c.query(
+          `INSERT INTO feature_requests(id,user_id,category_key,module_key,title,description)
+           VALUES($1,$2,$3,$4,$5,$6)
+           ON CONFLICT(user_id,module_key) WHERE module_key IS NOT NULL AND status IN ('pending','reviewing') DO NOTHING
+           RETURNING id,status,created_at`,
+          [
+            randomUUID(),
+            req.user.id,
+            body.category_key,
+            body.module_key || null,
+            title,
+            body.description,
+          ],
+        );
+        const saved =
+          inserted.rows[0] ||
+          (
+            await c.query(
+              `SELECT id,status,created_at FROM feature_requests
+             WHERE user_id=$1 AND module_key IS NOT DISTINCT FROM $2
+               AND status IN ('pending','reviewing') ORDER BY created_at DESC LIMIT 1`,
+              [req.user.id, body.module_key || null],
+            )
+          ).rows[0];
+        if (inserted.rows[0])
+          await mail(
+            c,
+            process.env.ADMIN_EMAIL,
+            "New UniPOS feature request",
+            `<p>${escapeHtml(req.user.business_name)} requested: ${escapeHtml(title)}.</p><p>Category: ${escapeHtml(body.category_key)}</p><p>${escapeHtml(body.description)}</p><p><a href="${url}/superadmin">Review in Super Admin</a></p>`,
+          );
+        return saved;
+      });
+      res.status(201).json(request);
+    }),
+  );
   app.put(
     "/api/account/categories",
     account,
@@ -457,67 +594,9 @@ export function createApp(db, options = {}) {
   app.put(
     "/api/features/:moduleKey",
     account,
-    asyncRoute(async (req, res) => {
-      const moduleKey = z
-        .string()
-        .regex(/^[a-z][a-z0-9_]{1,79}$/)
-        .parse(req.params.moduleKey);
-      const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body);
-      const { rows } = await db.query(
-        "SELECT module_key,access_type,published FROM module_definitions WHERE module_key=$1",
-        [moduleKey],
-      );
-      const definition = rows[0];
-      if (!definition?.published) fail(404, "Module is not available");
-      if (moduleKey === "retail" && !enabled)
-        fail(409, "The core retail module cannot be disabled");
-      await transaction(db, async (c) => {
-        if (enabled) {
-          if (definition.access_type === "paid") {
-            const entitlement = await c.query(
-              "SELECT 1 FROM module_licenses WHERE user_id=$1 AND module=$2 AND expires_at>now()",
-              [req.user.id, moduleKey],
-            );
-            if (!entitlement.rowCount)
-              fail(402, "An active module license is required");
-          }
-          const { rows: dependencies } = await c.query(
-            "SELECT requires_module_key FROM module_dependencies WHERE module_key=$1",
-            [moduleKey],
-          );
-          const current = await businessFeatures(c, req.user);
-          for (const dependency of dependencies)
-            if (
-              !current.modules.some(
-                (module) =>
-                  module.module_key === dependency.requires_module_key &&
-                  module.enabled,
-              )
-            )
-              fail(
-                409,
-                `Enable the ${dependency.requires_module_key} module first`,
-              );
-          await c.query(
-            `INSERT INTO business_modules(user_id,module_key,enabled,source,activated_at,deactivated_at)
-             VALUES($1,$2,true,$3,now(),NULL)
-             ON CONFLICT(user_id,module_key) DO UPDATE
-             SET enabled=true,source=excluded.source,activated_at=now(),deactivated_at=NULL`,
-            [
-              req.user.id,
-              moduleKey,
-              definition.access_type === "paid" ? "license" : "plan",
-            ],
-          );
-        } else {
-          await c.query(
-            "UPDATE business_modules SET enabled=false,deactivated_at=now() WHERE user_id=$1 AND module_key=$2",
-            [req.user.id, moduleKey],
-          );
-        }
-      });
-      res.json(await businessFeatures(db, req.user));
-    }),
+    asyncRoute(async () =>
+      fail(403, "Module access is managed by the platform administrator"),
+    ),
   );
   app.get(
     "/api/products",
@@ -838,6 +917,57 @@ export function createApp(db, options = {}) {
   );
   app.get("/api/admin/me", admin, (req, res) =>
     res.json({ email: req.user.email, kind: "admin" }),
+  );
+  app.get(
+    "/api/admin/feature-requests",
+    admin,
+    asyncRoute(async (req, res) => {
+      const { rows } = await db.query(
+        `SELECT fr.id,fr.user_id,fr.module_key,fr.category_key,fr.title,
+                fr.description,fr.status,fr.admin_note,fr.created_at,fr.updated_at,
+                u.business_name,u.email,d.name AS module_name,c.name AS category_name
+         FROM feature_requests fr
+         JOIN users u ON u.id=fr.user_id
+         JOIN business_categories c ON c.category_key=fr.category_key
+         LEFT JOIN module_definitions d ON d.module_key=fr.module_key
+         ORDER BY CASE fr.status WHEN 'pending' THEN 0 WHEN 'reviewing' THEN 1 ELSE 2 END,
+                  fr.created_at DESC LIMIT 1000`,
+      );
+      res.json(rows);
+    }),
+  );
+  app.put(
+    "/api/admin/feature-requests/:id",
+    admin,
+    asyncRoute(async (req, res) => {
+      const id = uuid.parse(req.params.id);
+      const body = z
+        .object({
+          status: z.enum(["pending", "reviewing", "approved", "rejected"]),
+          admin_note: z.string().trim().max(1000).default(""),
+        })
+        .parse(req.body);
+      await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          `UPDATE feature_requests
+           SET status=$1,admin_note=NULLIF($2,''),updated_at=now(),
+               reviewed_by=$3,reviewed_at=now()
+           WHERE id=$4 RETURNING user_id`,
+          [body.status, body.admin_note, req.user.id, id],
+        );
+        if (!rows[0]) fail(404, "Feature request not found");
+        await c.query(
+          "INSERT INTO audit_log(id,actor_id,action,target_id) VALUES($1,$2,$3,$4)",
+          [
+            randomUUID(),
+            req.user.id,
+            `feature_request_${body.status}`,
+            rows[0].user_id,
+          ],
+        );
+      });
+      res.json({ ok: true });
+    }),
   );
   app.get(
     "/api/admin/businesses",
