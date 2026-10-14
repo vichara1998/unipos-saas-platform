@@ -87,6 +87,73 @@ CREATE INDEX IF NOT EXISTS feature_requests_tenant ON feature_requests(user_id,c
 CREATE INDEX IF NOT EXISTS feature_requests_admin ON feature_requests(status,created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS feature_requests_open_module ON feature_requests(user_id,module_key)
  WHERE module_key IS NOT NULL AND status IN ('pending','reviewing');
+CREATE TABLE IF NOT EXISTS hotel_rooms (
+ id uuid PRIMARY KEY,
+ user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ room_number text NOT NULL,
+ room_type text NOT NULL,
+ capacity integer NOT NULL CHECK(capacity BETWEEN 1 AND 50),
+ nightly_rate integer NOT NULL CHECK(nightly_rate>=0),
+ status text NOT NULL DEFAULT 'ready' CHECK(status IN ('ready','maintenance')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(user_id,room_number),
+ UNIQUE(id,user_id)
+);
+CREATE INDEX IF NOT EXISTS hotel_rooms_tenant ON hotel_rooms(user_id,room_number);
+CREATE TABLE IF NOT EXISTS hotel_reservations (
+ id uuid PRIMARY KEY,
+ user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ room_id uuid NOT NULL,
+ guest_name text NOT NULL,
+ guest_email text,
+ guest_phone text NOT NULL,
+ check_in date NOT NULL,
+ check_out date NOT NULL,
+ status text NOT NULL DEFAULT 'booked' CHECK(status IN ('booked','checked_in','checked_out','cancelled')),
+ total_amount integer NOT NULL CHECK(total_amount>=0),
+ deposit_amount integer NOT NULL DEFAULT 0 CHECK(deposit_amount>=0 AND deposit_amount<=total_amount),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ CHECK(check_out>check_in),
+ FOREIGN KEY(room_id,user_id) REFERENCES hotel_rooms(id,user_id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS hotel_reservations_tenant_dates ON hotel_reservations(user_id,check_in,check_out);
+CREATE INDEX IF NOT EXISTS hotel_reservations_room_dates ON hotel_reservations(room_id,check_in,check_out)
+ WHERE status IN ('booked','checked_in');
+CREATE TABLE IF NOT EXISTS restaurant_tables (
+ id uuid PRIMARY KEY,
+ user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ label text NOT NULL,
+ seats integer NOT NULL CHECK(seats BETWEEN 1 AND 100),
+ status text NOT NULL DEFAULT 'available' CHECK(status IN ('available','occupied','reserved','maintenance')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(user_id,label),
+ UNIQUE(id,user_id)
+);
+CREATE INDEX IF NOT EXISTS restaurant_tables_tenant ON restaurant_tables(user_id,label);
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS table_id uuid;
+CREATE UNIQUE INDEX IF NOT EXISTS orders_id_user ON orders(id,user_id);
+DO $$ BEGIN
+ IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='orders_table_tenant_fk') THEN
+	ALTER TABLE orders ADD CONSTRAINT orders_table_tenant_fk
+	 FOREIGN KEY(table_id,user_id) REFERENCES restaurant_tables(id,user_id);
+ END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS restaurant_kitchen_tickets (
+ id uuid PRIMARY KEY,
+ user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ order_id uuid NOT NULL,
+ table_id uuid NOT NULL,
+ status text NOT NULL DEFAULT 'queued' CHECK(status IN ('queued','preparing','ready','served','cancelled')),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ UNIQUE(order_id),
+ FOREIGN KEY(order_id,user_id) REFERENCES orders(id,user_id) ON DELETE CASCADE,
+ FOREIGN KEY(table_id,user_id) REFERENCES restaurant_tables(id,user_id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS restaurant_kitchen_tenant ON restaurant_kitchen_tickets(user_id,status,created_at);
 
 INSERT INTO business_categories(category_key,name,description) VALUES
  ('grocery','Grocery and supermarket','Grocery, convenience, and supermarket businesses.'),
@@ -105,17 +172,38 @@ ON CONFLICT(category_key) DO NOTHING;
 
 INSERT INTO module_definitions(module_key,version,name,description,access_type,published) VALUES
  ('retail','1.0.0','General retail POS','Existing products, promotions, checkout, orders, and receipts.','core',true),
- ('restaurant','1.0.0','Restaurant','Restaurant and kitchen workflows are not yet delivered.','paid',false),
+ ('restaurant','1.0.0','Restaurant','Dining tables, shared product menu checkout, and kitchen ticket status.','paid',true),
  ('salon','1.0.0','Salon and services','Appointments and salon service workflows are not yet delivered.','paid',false),
  ('multi_location','1.0.0','Multiple locations','Branch management is not yet delivered.','paid',false),
  ('extra_users','1.0.0','Additional users','Employee accounts and invitations are not yet delivered.','paid',false),
  ('grocery_tools','1.0.0','Grocery operations','Barcode and scale workflows, expiry tracking, supplier purchasing, and bulk pricing are not yet delivered.','paid',false),
- ('hotel','1.0.0','Hotel operations','Room availability, reservations, guest stays, check-in/out, and housekeeping are not yet delivered.','paid',false),
+ ('hotel','1.0.0','Hotel operations','Room inventory, reservations, guest details, deposits, and check-in/out.','paid',true),
  ('travel','1.0.0','Travel operations','Tour packages, itineraries, booking documents, deposits, and installments are not yet delivered.','paid',false),
  ('pharmacy','1.0.0','Pharmacy controls','Medicine batches, expiry alerts, prescription workflows, and recalls are not yet delivered.','paid',false),
  ('repair','1.0.0','Repair services','Service jobs, estimates, repair status, and service history are not yet delivered.','paid',false),
  ('fitness','1.0.0','Fitness memberships','Memberships, attendance, class schedules, and renewals are not yet delivered.','paid',false)
 ON CONFLICT(module_key) DO NOTHING;
+
+UPDATE module_definitions
+SET name='Hotel operations',
+	description='Room inventory, reservations, guest details, deposits, and check-in/out.',
+	published=true,
+	updated_at=now()
+WHERE module_key='hotel';
+
+UPDATE module_definitions
+SET name='Restaurant',
+    description='Dining tables, shared product menu checkout, and kitchen ticket status.',
+    published=true,
+    updated_at=now()
+WHERE module_key='restaurant';
+
+UPDATE module_definitions
+SET name='Restaurant',
+	description='Dining tables, shared product menu checkout, and kitchen ticket status.',
+	published=true,
+	updated_at=now()
+WHERE module_key='restaurant';
 
 INSERT INTO module_category_recommendations(module_key,category_key) VALUES
  ('retail','grocery'),
