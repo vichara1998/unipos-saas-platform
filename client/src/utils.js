@@ -47,9 +47,8 @@ export const moduleManifest = {
   },
 };
 export const navForFeatures = (features = []) => {
-  const featureIndex = nav.findIndex(([name]) => name === "Features");
   const seen = new Set();
-  const enabled = features
+  const services = features
     .filter((feature) => feature.enabled)
     .map((feature) => moduleManifest[feature.module_key])
     .filter(Boolean)
@@ -57,12 +56,21 @@ export const navForFeatures = (features = []) => {
       if (seen.has(module.label)) return false;
       seen.add(module.label);
       return true;
-    });
-  return [
-    ...nav.slice(0, featureIndex),
-    ...enabled.map((module) => [module.label, module.icon]),
-    ...nav.slice(featureIndex),
-  ];
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
+  return {
+    workspace: nav.filter(([name]) =>
+      [
+        "Overview",
+        "Point of sale",
+        "Products",
+        "Promotions",
+        "Orders",
+      ].includes(name),
+    ),
+    services: services.map((module) => [module.label, module.icon]),
+    management: nav.filter(([name]) => ["Features", "Account"].includes(name)),
+  };
 };
 export const money = (n, c = "LKR") =>
   new Intl.NumberFormat("en", { style: "currency", currency: c }).format(
