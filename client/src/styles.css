@@ -1297,6 +1297,23 @@ dd {
   padding: 22px;
   color: var(--muted);
 }
+.feature-request-form {
+  display: grid;
+  gap: 14px;
+  padding: 0 22px 22px;
+  max-width: 720px;
+}
+.feature-request-form .field {
+  margin: 0;
+}
+.request-review {
+  display: grid;
+  gap: 8px;
+  min-width: 220px;
+}
+.request-review textarea {
+  min-height: 54px;
+}
 .banner {
   display: flex;
   align-items: center;
@@ -1480,9 +1497,72 @@ footer > span:last-child {
   padding: 50px;
   background: var(--panel);
 }
+.auth-form.register-mode {
+  align-items: flex-start;
+}
 .auth-card {
   max-width: 360px;
   width: 100%;
+  margin: auto;
+}
+.register-mode .auth-card {
+  max-width: 620px;
+}
+.registration-options {
+  border-top: 1px solid var(--line);
+  margin: 8px 0 20px;
+  padding-top: 18px;
+}
+.registration-options h3,
+.signup-feature-requests h3 {
+  font-size: 13px;
+  margin: 0 0 7px;
+}
+.registration-options > div > p,
+.signup-feature-requests > p {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+  margin: 0 0 13px;
+}
+.registration-options .category-picker {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  padding: 0;
+}
+.registration-options .category-option {
+  padding: 9px;
+}
+.signup-feature-requests {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+}
+.signup-module-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 10px;
+  cursor: pointer;
+}
+.signup-module-option input {
+  width: auto;
+  margin-top: 3px;
+  accent-color: var(--green);
+}
+.signup-module-option span {
+  display: grid;
+  gap: 4px;
+}
+.signup-module-option strong {
+  font-size: 11px;
+}
+.signup-module-option small {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
 }
 .auth-card h2 {
   font-size: 29px;
