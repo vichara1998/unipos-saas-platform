@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Tag, ArrowRight, Store } from "lucide-react";
-import { money, date, active } from "../utils.js";
+import { money, date, active, licenseRemaining } from "../utils.js";
 import { api } from "../storage.js";
 import { Badge, Empty, Field, Metric, PageHead } from "./ui.jsx";
 
@@ -36,6 +36,8 @@ export function Account({ user, notify }) {
             </dd>
             <dt>License expiry</dt>
             <dd>{date(user.license_expiry)}</dd>
+            <dt>Time remaining</dt>
+            <dd>{licenseRemaining(user)}</dd>
             <dt>Base module</dt>
             <dd>General retail</dd>
           </dl>
