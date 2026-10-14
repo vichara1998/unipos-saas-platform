@@ -136,16 +136,15 @@ export function FeatureManagement({ notify }) {
                   <div className="module-row" key={module.module_key}>
                     <div>
                       <h4>
-                        {module.name} {recommended && <Badge>recommended</Badge>}
+                        {module.name}{" "}
+                        {recommended && <Badge>recommended</Badge>}
                       </h4>
                       <p>{module.description}</p>
                       <div className="feature-meta">
                         <Badge>{module.enabled ? "active" : "inactive"}</Badge>
                         <span>Version {module.version}</span>
                         {module.dependencies.length > 0 && (
-                          <span>
-                            Requires {module.dependencies.join(", ")}
-                          </span>
+                          <span>Requires {module.dependencies.join(", ")}</span>
                         )}
                         {!entitled && <span>Active license required</span>}
                       </div>
