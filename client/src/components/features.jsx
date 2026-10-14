@@ -3,15 +3,28 @@ import { Check, Layers, RefreshCw, ShieldCheck } from "lucide-react";
 import { api } from "../storage.js";
 import { Badge, Empty, PageHead } from "./ui.jsx";
 
+const requestStatus = (request) => {
+  if (request.status === "reviewing") return "Under review";
+  if (request.status === "approved") return "Approved · awaiting release";
+  if (request.status === "rejected") return "Declined · request again";
+  return "Request admin review";
+};
+
 export function FeatureManagement({ notify }) {
   const [data, setData] = useState(null);
   const [selected, setSelected] = useState([]);
+  const [requestCategory, setRequestCategory] = useState("");
+  const [customTitle, setCustomTitle] = useState("");
+  const [customDescription, setCustomDescription] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function load() {
     const result = await api("/features");
     setData(result);
     setSelected(result.categories.map((category) => category.category_key));
+    setRequestCategory(
+      (current) => current || result.categories[0]?.category_key || "",
+    );
   }
 
   useEffect(() => {
@@ -28,6 +41,12 @@ export function FeatureManagement({ notify }) {
       );
       setData(result);
       setSelected(result.categories.map((category) => category.category_key));
+      if (
+        !result.categories.some(
+          (category) => category.category_key === requestCategory,
+        )
+      )
+        setRequestCategory(result.categories[0]?.category_key || "");
       notify("Business categories saved");
     } catch (error) {
       notify(error.message);
@@ -36,16 +55,46 @@ export function FeatureManagement({ notify }) {
     }
   }
 
-  async function toggle(module) {
+  async function requestModule(module) {
+    const categoryKey = module.recommended_for.find((key) =>
+      data.categories.some((category) => category.category_key === key),
+    );
+    if (!categoryKey) {
+      notify("Add a matching business category before requesting this feature");
+      return;
+    }
     setBusy(true);
     try {
-      const result = await api(
-        "/features/" + encodeURIComponent(module.module_key),
-        { enabled: !module.enabled },
-        "PUT",
+      await api("/feature-requests", {
+        category_key: categoryKey,
+        module_key: module.module_key,
+      });
+      await load();
+      notify(`${module.name} request sent to the platform admin`);
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function requestCustomFeature(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await api(
+        "/feature-requests",
+        {
+          category_key: requestCategory,
+          title: customTitle,
+          description: customDescription,
+        },
+        "POST",
       );
-      setData(result);
-      notify(`${module.name} ${module.enabled ? "disabled" : "enabled"}`);
+      setCustomTitle("");
+      setCustomDescription("");
+      await load();
+      notify("Feature request sent to the platform admin");
     } catch (error) {
       notify(error.message);
     } finally {
@@ -57,7 +106,7 @@ export function FeatureManagement({ notify }) {
     <>
       <PageHead
         title="Features for your business"
-        description="Choose your business categories and manage authorized modules."
+        description="Choose your categories and request the features your business needs."
       />
       {!data ? (
         <section className="panel feature-loading">
@@ -72,7 +121,7 @@ export function FeatureManagement({ notify }) {
                 <h3>Business categories</h3>
                 <p className="subtle">
                   Select every category that fits. This helps recommend relevant
-                  modules without locking your business to one industry.
+                  features without locking your business to one industry.
                 </p>
               </div>
               <Layers size={19} />
@@ -113,49 +162,57 @@ export function FeatureManagement({ notify }) {
               </button>
             </div>
           </section>
+
           <section className="panel feature-section">
             <div className="panel-head">
               <div>
-                <h3>Published modules</h3>
+                <h3>Features for your categories</h3>
                 <p className="subtle">
-                  Modules require a valid platform entitlement. Disabling one
-                  keeps its historical data.
+                  Requests go to the platform admin. A request does not activate
+                  an unreleased workflow.
                 </p>
               </div>
               <ShieldCheck size={19} />
             </div>
-            {data.modules.length ? (
-              data.modules.map((module) => {
-                const recommended = module.recommended_for.some((category) =>
-                  selected.includes(category),
+            {data.recommendations.length ? (
+              data.recommendations.map((module) => {
+                const assignment = data.modules.find(
+                  (item) => item.module_key === module.module_key,
                 );
-                const entitled =
-                  module.access_type === "core" || Boolean(module.expires_at);
-                const lockedCore = module.module_key === "retail";
+                const request = data.requests.find(
+                  (item) => item.module_key === module.module_key,
+                );
+                const isCore = module.access_type === "core";
+                const awaitingReview = ["pending", "reviewing"].includes(
+                  request?.status,
+                );
+                const alreadyApproved = request?.status === "approved";
                 return (
                   <div className="module-row" key={module.module_key}>
                     <div>
-                      <h4>
-                        {module.name}{" "}
-                        {recommended && <Badge>recommended</Badge>}
-                      </h4>
+                      <h4>{module.name}</h4>
                       <p>{module.description}</p>
                       <div className="feature-meta">
-                        <Badge>{module.enabled ? "active" : "inactive"}</Badge>
-                        <span>Version {module.version}</span>
-                        {module.dependencies.length > 0 && (
-                          <span>Requires {module.dependencies.join(", ")}</span>
+                        {isCore ? (
+                          <Badge>included</Badge>
+                        ) : module.published ? (
+                          <span>Released · admin approval required</span>
+                        ) : (
+                          <span>Not released yet</span>
                         )}
-                        {!entitled && <span>Active license required</span>}
+                        {assignment?.enabled && <Badge>active</Badge>}
+                        {request && <Badge>{request.status}</Badge>}
                       </div>
                     </div>
-                    {!lockedCore && (
+                    {!isCore && (
                       <button
-                        className={module.enabled ? "secondary" : "primary"}
-                        disabled={busy || (!module.enabled && !entitled)}
-                        onClick={() => toggle(module)}
+                        className="secondary"
+                        disabled={busy || awaitingReview || alreadyApproved}
+                        onClick={() => requestModule(module)}
                       >
-                        {module.enabled ? "Disable" : "Enable"}
+                        {request
+                          ? requestStatus(request)
+                          : "Request admin review"}
                       </button>
                     )}
                   </div>
@@ -163,8 +220,97 @@ export function FeatureManagement({ notify }) {
               })
             ) : (
               <Empty
-                title="No modules published yet"
-                text="New modules will appear here after they are reviewed and published by the platform administrator."
+                title="No recommendations for these categories yet"
+                text="You can still send the platform admin a custom feature request."
+              />
+            )}
+          </section>
+
+          <section className="panel feature-section">
+            <div className="panel-head">
+              <div>
+                <h3>Request another feature</h3>
+                <p className="subtle">
+                  Describe a feature that is not listed above.
+                </p>
+              </div>
+            </div>
+            <form
+              className="feature-request-form"
+              onSubmit={requestCustomFeature}
+            >
+              <label className="field">
+                <span>Business category</span>
+                <select
+                  value={requestCategory}
+                  onChange={(event) => setRequestCategory(event.target.value)}
+                  required
+                >
+                  {data.categories.map((category) => (
+                    <option
+                      key={category.category_key}
+                      value={category.category_key}
+                    >
+                      {category.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>Feature name</span>
+                <input
+                  value={customTitle}
+                  onChange={(event) => setCustomTitle(event.target.value)}
+                  minLength="3"
+                  maxLength="120"
+                  required
+                />
+              </label>
+              <label className="field">
+                <span>Details</span>
+                <textarea
+                  value={customDescription}
+                  onChange={(event) => setCustomDescription(event.target.value)}
+                  maxLength="1000"
+                  rows="3"
+                />
+              </label>
+              <button className="primary" disabled={busy || !requestCategory}>
+                Send feature request <Check size={16} />
+              </button>
+            </form>
+          </section>
+
+          <section className="panel feature-section">
+            <div className="panel-head">
+              <div>
+                <h3>Your requests</h3>
+                <p className="subtle">
+                  Review the latest status and admin notes.
+                </p>
+              </div>
+            </div>
+            {data.requests.length ? (
+              data.requests.map((request) => (
+                <div className="module-row" key={request.id}>
+                  <div>
+                    <h4>{request.title}</h4>
+                    <p>
+                      {data.availableCategories.find(
+                        (category) =>
+                          category.category_key === request.category_key,
+                      )?.name || request.category_key}
+                      {request.description ? ` · ${request.description}` : ""}
+                    </p>
+                    {request.admin_note && <p>Admin: {request.admin_note}</p>}
+                  </div>
+                  <Badge>{request.status}</Badge>
+                </div>
+              ))
+            ) : (
+              <Empty
+                title="No feature requests"
+                text="Your requests will appear here."
               />
             )}
           </section>
