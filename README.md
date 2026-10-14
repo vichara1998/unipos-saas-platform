@@ -1,41 +1,42 @@
 "# UniPOS SaaS Platform
 
-UniPOS is a full-stack SaaS point-of-sale and business management platform for a multi-tenant retail workflow. It includes a React client, an Express API, embedded local development data, PostgreSQL support, admin approval flows, Stripe billing hooks, and email-based account lifecycle flows.
+<div align="center">
+  <img src="https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react" alt="React" />
+  <img src="https://img.shields.io/badge/Node.js-22%2B-339933?style=for-the-badge&logo=nodedotjs" alt="Node.js" />
+  <img src="https://img.shields.io/badge/Express-API-000000?style=for-the-badge&logo=express" alt="Express" />
+  <img src="https://img.shields.io/badge/PostgreSQL-Database-4169E1?style=for-the-badge&logo=postgresql" alt="PostgreSQL" />
+  <img src="https://img.shields.io/badge/Stripe-Billing-635BFF?style=for-the-badge&logo=stripe" alt="Stripe" />
+</div>
 
-## Features
+<p align="center">
+  <strong>Retail operations, POS workflows, billing, approvals, and multi-tenant SaaS orchestration in one platform.</strong>
+</p>
 
-- Business registration and approval workflows
-- Business owner and super-admin login flows
-- Super-admin management of business profiles, access, products, promotions, orders, and payment history
-- POS UI with products, promotions, carts, orders, and receipts
-- Inventory and pricing logic
-- License and renewal checks
-- Stripe integration for billing and webhooks
-- Email delivery with a local mail outbox fallback
-- Local demo mode for fast development without external services
-- Production-ready build and test setup
+UniPOS is a full-stack SaaS point-of-sale and business management platform built for retail teams that need a polished admin experience, flexible product catalog workflows, and real-world operational controls.
 
-## Project structure
+## ✨ Highlights
 
-- `client/` — Vite + React frontend
-- `client/src/App.jsx` — top-level authentication, routing, and workspace shell
-- `client/src/components/` — shared UI plus feature modules for account, catalog, orders, POS, and administration
-- `client/src/utils.js` — shared display helpers and navigation metadata
-- `server/` — Express API and server-side business logic
-- `scripts/` — setup, demo, reset, and helper scripts
-- `docs/` — scope, requirements, and supporting documentation
-- `.env.example` — example environment configuration
-- `START-HERE.md` — full setup and development guide
+- 🏪 Multi-tenant POS and business workflows
+- 👤 Business registration, approval, and admin access flows
+- 🛒 Product catalog, promotions, carts, orders, and receipts
+- 📦 Inventory, pricing, and renewal logic
+- 💳 Stripe billing and webhook integration
+- 📧 Email lifecycle flows with local mail-outbox fallback
+- 🚀 Embedded local demo mode for fast setup and testing
+- 🧩 Production-ready frontend/backend structure with Docker-friendly Postgres support
 
-## Requirements
+## 🧭 Platform overview
 
-- Node.js 22.12+ or 24
-- npm
-- VS Code (recommended)
-- Docker Desktop (optional, for PostgreSQL mode)
-- Stripe and SMTP credentials (optional, for integrations)
+| Area | Purpose |
+|---|---|
+| `client/` | Vite + React frontend experience |
+| `server/` | Express API, auth, business logic, integrations |
+| `docs/` | Requirements, scope, and implementation notes |
+| `scripts/` | Setup, demo, reset, and utility scripts |
+| `.env.example` | Example environment configuration |
+| `START-HERE.md` | Complete local setup and workflow guide |
 
-## Quick start
+## 🚀 Quick start
 
 From the project root:
 
@@ -45,14 +46,16 @@ npm run setup
 npm run dev:local
 ```
 
-Then open:
+Then open the app:
 
 - Frontend: http://localhost:5173
 - Backend health: http://localhost:3001/api/health
 
-The `npm run setup` command creates your private `.env` file and prints the generated credentials. Keep those values secure. For the complete local-development flow, login recovery instructions, PostgreSQL setup, and production guidance, see [START-HERE.md](./START-HERE.md).
+> `npm run setup` creates your private `.env` file and prints generated credentials. Keep them secure.
 
-## Common commands
+For setup details, login recovery, PostgreSQL workflows, and production guidance, see [START-HERE.md](./START-HERE.md).
+
+## 🛠️ Common commands
 
 ```bash
 npm run dev            # PostgreSQL-backed development mode
@@ -66,22 +69,30 @@ npm test               # run API integration tests
 npm run build          # build the frontend
 ```
 
-## Local demo mode
+## 🎯 Local demo mode
 
-The default local workflow uses an embedded PostgreSQL instance and a seeded demo business, which makes it easy to test UI changes without setting up external services. To reset demo credentials if needed:
+The default local workflow uses an embedded PostgreSQL instance and seeded demo business data so you can explore the POS and admin flows without configuring external services.
+
+Reset the demo if needed:
 
 ```bash
 npm run demo:reset
 ```
 
-## Full documentation
+## 📚 Documentation
 
-- [START-HERE.md](./START-HERE.md) — end-to-end setup and development instructions
+- [START-HERE.md](./START-HERE.md) — full local setup and development guide
 - [docs/REQUIREMENTS.md](./docs/REQUIREMENTS.md) — project requirements and backlog notes
 
-## Notes
+## ✅ Notes
 
 - Do not commit your `.env` file.
-- Use the project root folder, not only the `client/` or `server/` folder, when running the workspace commands.
+- Run workspace commands from the project root, not only inside `client/` or `server/`.
 - Local mode and PostgreSQL mode use separate databases and credentials.
-  "
+
+---
+
+<p align="center">
+  <sub>Built for modern retail operations and SaaS-ready expansion.</sub>
+</p>
+"
