@@ -4,6 +4,7 @@ import {
   Package,
   Tag,
   Receipt,
+  Layers,
   Settings,
 } from "lucide-react";
 export const nav = [
@@ -12,6 +13,7 @@ export const nav = [
   ["Products", Package],
   ["Promotions", Tag],
   ["Orders", Receipt],
+  ["Features", Layers],
   ["Account", Settings],
 ];
 export const money = (n, c = "LKR") =>
