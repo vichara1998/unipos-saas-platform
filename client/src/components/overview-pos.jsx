@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { money, date } from "../utils.js";
 import { api, queue } from "../storage.js";
+import { ReceiptModal } from "./orders.jsx";
 import {
   Badge,
   Empty,
