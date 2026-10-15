@@ -1,4 +1,8 @@
-"<h1 align="center">
+<p align="center">
+  <img src="./client/public/icon.svg" alt="UniPOS logo" width="120" height="120" />
+</p>
+
+<h1 align="center">
 <span style="background: linear-gradient(90deg, #ff4d4d, #ff8a00, #ffd166, #7ae582, #4dabf7, #845ef7); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; color: transparent;">
 UniPOS SaaS Platform
 </span>
