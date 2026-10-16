@@ -1297,6 +1297,12 @@ textarea {
   border-top: 1px dashed var(--line);
   margin: 20px 0;
 }
+.receipt-email-form {
+  margin-top: 18px;
+}
+.receipt-email-form > p {
+  margin: 0 0 12px;
+}
 .email-receipt {
   display: flex;
   gap: 9px;
