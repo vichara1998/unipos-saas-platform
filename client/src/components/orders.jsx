@@ -1,8 +1,9 @@
 import React, { useState } from "react";
-import { Receipt, RefreshCw, Printer } from "lucide-react";
+import { Mail, Receipt, RefreshCw, Printer } from "lucide-react";
 import { money } from "../utils.js";
-import { api } from "../storage.js";
-import { Badge, Empty, Modal, PageHead } from "./ui.jsx";
+import { api, queue } from "../storage.js";
+import { emailReceipt } from "../app/receipts.js";
+import { Badge, Empty, Field, Modal, PageHead } from "./ui.jsx";
 import { Logo } from "./ui.jsx";
 
 export function Orders({ orders, pending, user, reload, notify }) {
@@ -114,7 +115,7 @@ export function Orders({ orders, pending, user, reload, notify }) {
                           "Confirm you have reconciled this order and its cash payment. Remove it from the review queue?",
                         )
                       ) {
-                        await queue.remove(q.client_id);
+                        await queue.remove(q.client_id, user.id);
                         reload();
                       }
                     }}
@@ -132,13 +133,37 @@ export function Orders({ orders, pending, user, reload, notify }) {
           order={receipt}
           user={user}
           close={() => setReceipt(null)}
+          notify={notify}
         />
       )}
     </>
   );
 }
 
-export function ReceiptModal({ order: o, user, close }) {
+export function ReceiptModal({ order: o, user, close, notify }) {
+  const [email, setEmail] = useState(user.email || "");
+  const [sending, setSending] = useState(false);
+  const [emailMessage, setEmailMessage] = useState("");
+  const [emailError, setEmailError] = useState("");
+
+  async function sendReceipt(event) {
+    event.preventDefault();
+    if (sending) return;
+    setSending(true);
+    setEmailMessage("");
+    setEmailError("");
+    try {
+      await emailReceipt(o, email, api);
+      setEmailMessage(`Receipt queued for ${email.trim()}.`);
+      notify?.("Receipt email queued");
+    } catch (error) {
+      setEmailError(error.message || "Unable to queue the receipt email.");
+      notify?.(error.message || "Unable to queue the receipt email.");
+    } finally {
+      setSending(false);
+    }
+  }
+
   function printReceipt() {
     const receipt = document.getElementById("receipt-print");
     if (!receipt) throw new Error("Receipt content is not available to print");
@@ -195,7 +220,7 @@ export function ReceiptModal({ order: o, user, close }) {
     });
   }
   return (
-    <Modal title="Order receipt" close={close}>
+    <Modal title="Order receipt" close={() => !sending && close()}>
       <div className="receipt-paper" id="receipt-print">
         <Logo />
         <h3>{user.business_name}</h3>
@@ -239,6 +264,46 @@ export function ReceiptModal({ order: o, user, close }) {
       <button className="secondary full" onClick={printReceipt}>
         <Printer size={17} /> Print receipt
       </button>
+      {o.status === "paid" ? (
+        <form className="receipt-email-form" onSubmit={sendReceipt}>
+          <Field label="Email receipt">
+            <input
+              type="email"
+              name="receipt-email"
+              autoComplete="email"
+              maxLength="254"
+              required
+              value={email}
+              onChange={(event) => {
+                setEmail(event.target.value);
+                setEmailError("");
+                setEmailMessage("");
+              }}
+            />
+          </Field>
+          {emailError && (
+            <p className="subtle" role="alert">
+              {emailError}
+            </p>
+          )}
+          {emailMessage && (
+            <p className="subtle" role="status">
+              {emailMessage}
+            </p>
+          )}
+          <button
+            className="primary full"
+            type="submit"
+            disabled={sending || !email.trim()}
+          >
+            <Mail size={17} /> {sending ? "Sending…" : "Email receipt"}
+          </button>
+        </form>
+      ) : (
+        <p className="subtle">
+          Email receipts are available after the order is confirmed as paid.
+        </p>
+      )}
     </Modal>
   );
 }
