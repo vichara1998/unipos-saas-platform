@@ -1723,13 +1723,41 @@ export function createApp(db, options = {}) {
               "approve",
               "reject",
               "extend",
+              "set_license_expiry",
+              "adjust_license",
               "revoke",
               "suspend",
               "reactivate",
             ]),
             reason: z.string().max(500).default(""),
             days: z.number().int().min(1).max(730).default(365),
+            expiry_date: z
+              .string()
+              .regex(/^\d{4}-\d{2}-\d{2}$/)
+              .optional(),
+            timezone_offset: z.number().int().min(-840).max(840).optional(),
+            adjustment_days: z.number().int().min(-730).max(730).optional(),
           })
+          .refine(
+            (body) =>
+              body.action !== "set_license_expiry" ||
+              (body.expiry_date !== undefined &&
+                body.timezone_offset !== undefined),
+            {
+              message: "Select a license expiry date",
+              path: ["expiry_date"],
+            },
+          )
+          .refine(
+            (body) =>
+              body.action !== "adjust_license" ||
+              (body.adjustment_days !== undefined &&
+                body.adjustment_days !== 0),
+            {
+              message: "Choose a non-zero number of days to add or remove",
+              path: ["adjustment_days"],
+            },
+          )
           .parse(req.body);
       await transaction(db, async (c) => {
         const { rows } = await c.query(
@@ -1784,6 +1812,76 @@ export function createApp(db, options = {}) {
           );
           await c.query(
             "UPDATE users SET license_expiry=$1,status='active' WHERE id=$2",
+            [expiry, id],
+          );
+        }
+        if (b.action === "set_license_expiry") {
+          if (!["approved", "active", "revoked"].includes(u.status))
+            fail(409, "An approved account is required");
+          const parsedDate = new Date(`${b.expiry_date}T00:00:00.000Z`);
+          if (
+            !Number.isFinite(parsedDate.getTime()) ||
+            parsedDate.toISOString().slice(0, 10) !== b.expiry_date
+          )
+            fail(400, "License expiry date is invalid");
+          const localToday = new Date(Date.now() - b.timezone_offset * 60000)
+            .toISOString()
+            .slice(0, 10);
+          if (b.expiry_date <= localToday)
+            fail(400, "License expiry must be after today");
+          const [year, month, day] = b.expiry_date.split("-").map(Number);
+          const expiry = new Date(
+            Date.UTC(year, month - 1, day + 1) + b.timezone_offset * 60000 - 1,
+          );
+          const currentExpiry = new Date(
+            u.license_expiry || Date.now(),
+          ).getTime();
+          const localBaseDate = new Date(
+            Math.max(Date.now(), currentExpiry) - b.timezone_offset * 60000,
+          )
+            .toISOString()
+            .slice(0, 10);
+          const [baseYear, baseMonth, baseDay] = localBaseDate
+            .split("-")
+            .map(Number);
+          const latestAllowedDate = new Date(
+            Date.UTC(baseYear, baseMonth - 1, baseDay + 730),
+          )
+            .toISOString()
+            .slice(0, 10);
+          if (b.expiry_date > latestAllowedDate)
+            fail(400, "License expiry cannot be set more than 730 days ahead");
+          await c.query(
+            `UPDATE users
+             SET license_expiry=$1,
+                 status=CASE
+                   WHEN status='revoked' THEN status
+                   ELSE 'active'
+                 END
+             WHERE id=$2`,
+            [expiry, id],
+          );
+        }
+        if (b.action === "adjust_license") {
+          if (!["approved", "active", "revoked"].includes(u.status))
+            fail(409, "An approved account is required");
+          const currentExpiry = new Date(
+            u.license_expiry || Date.now(),
+          ).getTime();
+          const expiry = new Date(currentExpiry + b.adjustment_days * 86400000);
+          if (!Number.isFinite(expiry.getTime()))
+            fail(400, "License expiry adjustment is invalid");
+          if (expiry.getTime() <= Date.now())
+            fail(400, "License expiry cannot be reduced to today or earlier");
+          await c.query(
+            `UPDATE users
+             SET license_expiry=$1,
+                 status=CASE
+                   WHEN status='revoked' THEN status
+                   WHEN $1>now() THEN 'active'
+                   ELSE 'approved'
+                 END
+             WHERE id=$2`,
             [expiry, id],
           );
         }
