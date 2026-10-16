@@ -1448,6 +1448,205 @@ test("Password setup after email activation works for category-selected registra
     200,
   );
 });
+test("Administrators can add or remove bounded days from a business license", async () => {
+  const original = (
+    await db.query("SELECT status,license_expiry FROM users WHERE id=$1", [id1])
+  ).rows[0];
+  const startingExpiry = new Date(Date.now() + 100 * 86400000);
+  await db.query(
+    "UPDATE users SET status='active',license_expiry=$1 WHERE id=$2",
+    [startingExpiry, id1],
+  );
+  try {
+    for (const adjustment_days of [10, -4]) {
+      const response = await mutation(
+        administrator,
+        `/api/admin/businesses/${id1}/action`,
+        { action: "adjust_license", adjustment_days },
+      );
+      assert.equal(response.status, 200);
+    }
+    const updated = (
+      await db.query("SELECT status,license_expiry FROM users WHERE id=$1", [
+        id1,
+      ])
+    ).rows[0];
+    assert.equal(updated.status, "active");
+    assert.ok(
+      Math.abs(
+        new Date(updated.license_expiry).getTime() -
+          startingExpiry.getTime() -
+          6 * 86400000,
+      ) < 2000,
+    );
+    const nearExpiry = new Date(Date.now() + 2 * 86400000);
+    await db.query("UPDATE users SET license_expiry=$1 WHERE id=$2", [
+      nearExpiry,
+      id1,
+    ]);
+    assert.equal(
+      (
+        await mutation(administrator, `/api/admin/businesses/${id1}/action`, {
+          action: "adjust_license",
+          adjustment_days: -3,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      new Date(
+        (await db.query("SELECT license_expiry FROM users WHERE id=$1", [id1]))
+          .rows[0].license_expiry,
+      ).getTime(),
+      nearExpiry.getTime(),
+    );
+    assert.equal(
+      (
+        await mutation(administrator, `/api/admin/businesses/${id1}/action`, {
+          action: "adjust_license",
+          adjustment_days: -1,
+        })
+      ).status,
+      200,
+    );
+    assert.ok(
+      new Date(
+        (await db.query("SELECT license_expiry FROM users WHERE id=$1", [id1]))
+          .rows[0].license_expiry,
+      ).getTime() > Date.now(),
+    );
+    assert.equal(
+      (
+        await mutation(administrator, `/api/admin/businesses/${id1}/action`, {
+          action: "adjust_license",
+          adjustment_days: 0,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await mutation(administrator, `/api/admin/businesses/${id1}/action`, {
+          action: "adjust_license",
+          adjustment_days: -731,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await mutation(owner, `/api/admin/businesses/${id1}/action`, {
+          action: "adjust_license",
+          adjustment_days: 1,
+        })
+      ).status,
+      401,
+    );
+    assert.ok(
+      (
+        await db.query(
+          "SELECT 1 FROM audit_log WHERE actor_id=$1 AND target_id=$2 AND action='adjust_license'",
+          [adminId, id1],
+        )
+      ).rowCount,
+    );
+  } finally {
+    await db.query("UPDATE users SET status=$1,license_expiry=$2 WHERE id=$3", [
+      original.status,
+      original.license_expiry,
+      id1,
+    ]);
+  }
+});
+
+test("Administrators can set license expiry by calendar date within the allowed range", async () => {
+  const offset = new Date().getTimezoneOffset();
+  const dateValue = (value) =>
+    [
+      value.getFullYear(),
+      String(value.getMonth() + 1).padStart(2, "0"),
+      String(value.getDate()).padStart(2, "0"),
+    ].join("-");
+  const today = new Date();
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const expiry_date = dateValue(tomorrow);
+  const expectedExpiry = new Date(
+    Date.UTC(
+      tomorrow.getFullYear(),
+      tomorrow.getMonth(),
+      tomorrow.getDate() + 1,
+    ) +
+      offset * 60000 -
+      1,
+  );
+  const currentExpiry = (
+    await db.query("SELECT license_expiry FROM users WHERE id=$1", [id1])
+  ).rows[0].license_expiry;
+  try {
+    const saved = await mutation(
+      administrator,
+      `/api/admin/businesses/${id1}/action`,
+      {
+        action: "set_license_expiry",
+        expiry_date,
+        timezone_offset: offset,
+      },
+    );
+    assert.equal(saved.status, 200);
+    const updatedExpiry = (
+      await db.query("SELECT license_expiry FROM users WHERE id=$1", [id1])
+    ).rows[0].license_expiry;
+    assert.ok(
+      Math.abs(new Date(updatedExpiry).getTime() - expectedExpiry.getTime()) <
+        1000,
+    );
+    assert.equal(
+      (
+        await mutation(administrator, `/api/admin/businesses/${id1}/action`, {
+          action: "set_license_expiry",
+          expiry_date: dateValue(today),
+          timezone_offset: offset,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await mutation(administrator, `/api/admin/businesses/${id1}/action`, {
+          action: "set_license_expiry",
+          expiry_date: "2026-02-30",
+          timezone_offset: offset,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await mutation(administrator, `/api/admin/businesses/${id1}/action`, {
+          action: "set_license_expiry",
+          expiry_date: "2099-12-31",
+          timezone_offset: offset,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await mutation(administrator, `/api/admin/businesses/${id1}/action`, {
+          action: "set_license_expiry",
+        })
+      ).status,
+      400,
+    );
+  } finally {
+    await db.query("UPDATE users SET license_expiry=$1 WHERE id=$2", [
+      currentExpiry,
+      id1,
+    ]);
+  }
+});
+
 test("License webhooks verify checkout, preserve early-renewal time, and deduplicate payments", async () => {
   assert.equal(
     (await request(app).post("/api/stripe/webhook").send("{}")).status,
