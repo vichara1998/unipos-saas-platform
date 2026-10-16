@@ -32,6 +32,10 @@ import {
   industryOptions,
   requireFeature,
 } from "./features.js";
+import {
+  registerStripeBillingRoutes,
+  registerStripeWebhook,
+} from "./routes/stripe.js";
 const asyncRoute = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 async function ensureProductCategory(c, userId, name) {
@@ -83,134 +87,7 @@ export function createApp(db, options = {}) {
       return res.status(400).json({ error: "HTTPS is required" });
     next();
   });
-  app.post(
-    "/api/stripe/webhook",
-    express.raw({ type: "application/json", limit: "1mb" }),
-    asyncRoute(async (req, res) => {
-      if (!stripe || !process.env.STRIPE_WEBHOOK_SECRET)
-        fail(503, "Stripe is not configured");
-      let event;
-      try {
-        event = stripe.webhooks.constructEvent(
-          req.body,
-          req.headers["stripe-signature"],
-          process.env.STRIPE_WEBHOOK_SECRET,
-        );
-      } catch {
-        fail(400, "Invalid webhook signature");
-      }
-      await transaction(db, async (c) => {
-        const exists = await c.query(
-          "INSERT INTO webhook_events(id) VALUES($1) ON CONFLICT DO NOTHING RETURNING id",
-          [event.id],
-        );
-        if (!exists.rowCount) return;
-        const session = event.data.object;
-        if (
-          [
-            "checkout.session.completed",
-            "checkout.session.async_payment_succeeded",
-          ].includes(event.type) &&
-          session.payment_status === "paid"
-        ) {
-          if (session.metadata?.kind === "license") {
-            const userId = uuid.parse(session.metadata.user_id),
-              module = z
-                .enum([
-                  "base",
-                  "restaurant",
-                  "salon",
-                  "multi_location",
-                  "extra_users",
-                ])
-                .parse(session.metadata.module);
-            const { rows } = await c.query(
-              "SELECT * FROM users WHERE id=$1 FOR UPDATE",
-              [userId],
-            );
-            const user = rows[0];
-            if (!user) return;
-            const prior = await c.query(
-              "SELECT id FROM license_payments WHERE stripe_payment_id=$1",
-              [session.id],
-            );
-            if (prior.rowCount) return;
-            const expiry = new Date(Date.now() + 365 * 86400000);
-            await c.query(
-              "INSERT INTO license_payments(id,user_id,stripe_payment_id,amount,module,expires_at) VALUES($1,$2,$3,$4,$5,$6)",
-              [
-                randomUUID(),
-                userId,
-                session.id,
-                session.amount_total,
-                module,
-                expiry,
-              ],
-            );
-            if (module === "base")
-              await c.query(
-                "UPDATE users SET license_expiry=$1,status=CASE WHEN status IN ('approved','active') THEN 'active' ELSE status END WHERE id=$2",
-                [expiry, userId],
-              );
-            else {
-              await c.query(
-                "INSERT INTO module_licenses(user_id,module,expires_at) VALUES($1,$2,$3) ON CONFLICT(user_id,module) DO UPDATE SET expires_at=excluded.expires_at",
-                [userId, module, expiry],
-              );
-              await c.query(
-                "UPDATE users SET module_keys=ARRAY(SELECT DISTINCT unnest(module_keys || ARRAY[$1]::text[])) WHERE id=$2",
-                [module, userId],
-              );
-            }
-          } else if (session.metadata?.kind === "sale") {
-            if (
-              session.currency?.toUpperCase() !==
-              (
-                await c.query("SELECT currency FROM users WHERE id=$1", [
-                  session.metadata.user_id,
-                ])
-              ).rows[0]?.currency
-            )
-              throw new Error("Payment currency mismatch");
-            const { rows } = await c.query(
-              "UPDATE orders SET status='paid',stripe_payment_id=$1 WHERE id=$2 AND user_id=$3 AND status='pending' AND total=$4 RETURNING id",
-              [
-                session.payment_intent,
-                session.metadata.order_id,
-                session.metadata.user_id,
-                session.amount_total,
-              ],
-            );
-            if (rows.length === 0) {
-              const { rows: orders } = await c.query(
-                "SELECT status FROM orders WHERE id=$1",
-                [session.metadata.order_id],
-              );
-              if (orders[0]?.status === "pending")
-                throw new Error("Payment amount mismatch");
-              if (orders[0]?.status === "failed")
-                throw new Error(
-                  "Late payment for released stock: operator reconciliation required",
-                );
-            }
-          }
-        }
-        if (
-          [
-            "checkout.session.expired",
-            "checkout.session.async_payment_failed",
-          ].includes(event.type) &&
-          session.metadata?.kind === "sale"
-        )
-          await releaseOrder(
-            c,
-            session.metadata.order_id,
-            session.metadata.user_id,
-          );
-      });
-      res.json({ received: true });
-    }),
-  );
+  registerStripeWebhook(app, { db, stripe, asyncRoute, releaseOrder });
   app.use(express.json({ limit: "256kb" }), cookieParser());
   app.use("/api", (req, res, next) => {
     res.set("Cache-Control", "no-store");
@@ -1159,6 +1036,41 @@ export function createApp(db, options = {}) {
     ),
   );
   app.post(
+    "/api/orders/:id/receipt",
+    retail,
+    rateLimit({ windowMs: 60000, limit: 10 }),
+    asyncRoute(async (req, res) => {
+      const id = uuid.parse(req.params.id);
+      const recipient = email.parse(req.body.email);
+      const { rows } = await db.query(
+        "SELECT o.*,u.business_name,u.currency FROM orders o JOIN users u ON u.id=o.user_id WHERE o.id=$1 AND o.user_id=$2",
+        [id, req.user.id],
+      );
+      const order = rows[0];
+      if (!order) fail(404, "Order not found");
+      if (order.status !== "paid") fail(409, "Only paid orders can be emailed");
+      const currency = new Intl.NumberFormat("en", {
+        style: "currency",
+        currency: order.currency,
+      });
+      const amount = (value) => currency.format(value / 100);
+      const items = order.items_json
+        .map(
+          (item) =>
+            `<tr><td>${escapeHtml(item.name)} &times; ${item.quantity}</td><td>${amount(item.price * item.quantity)}</td></tr>`,
+        )
+        .join("");
+      await mail(
+        db,
+        recipient,
+        "Your UniPOS receipt",
+        `<h2>${escapeHtml(order.business_name)}</h2><p>Order #${escapeHtml(order.id.slice(0, 8))} &middot; ${escapeHtml(new Date(order.timestamp).toLocaleString())}</p><table>${items}</table><p>Subtotal: ${amount(order.subtotal)}</p><p>Discount: ${amount(order.discount_amount)}</p><p><strong>Total: ${amount(order.total)}</strong></p><p>Payment: ${escapeHtml(order.payment_method)}</p>`,
+        "receipt",
+      );
+      res.status(202).json({ queued: true });
+    }),
+  );
+  app.post(
     "/api/orders",
     auth,
     asyncRoute(async (req, res) => {
@@ -1274,8 +1186,9 @@ export function createApp(db, options = {}) {
         return saved[0];
       });
       if (order.payment_method === "card" && order.status === "pending") {
+        let session;
         try {
-          const session = await stripe.checkout.sessions.create(
+          session = await stripe.checkout.sessions.create(
             {
               mode: "payment",
               payment_method_types: ["card"],
@@ -1296,22 +1209,40 @@ export function createApp(db, options = {}) {
                 order_id: order.id,
                 user_id: req.user.id,
               },
+              client_reference_id: req.user.id,
               success_url: `${url}/?payment=success`,
               cancel_url: `${url}/?payment=cancelled`,
             },
             { idempotencyKey: `sale-${order.id}` },
           );
-          await db.query(
-            "UPDATE orders SET checkout_session_id=$1 WHERE id=$2 AND user_id=$3",
-            [session.id, order.id, req.user.id],
-          );
-          res.status(201).json({ ...order, checkout_url: session.url });
-        } catch (e) {
-          /* Pending stock is released by expiry webhook or operator cancellation. */ fail(
+        } catch {
+          fail(
             503,
             "Payment checkout unavailable. Order remains pending; retry with the same order ID.",
           );
         }
+        if (
+          session.metadata?.kind !== "sale" ||
+          session.metadata?.order_id !== order.id ||
+          session.metadata?.user_id !== req.user.id ||
+          session.client_reference_id !== req.user.id ||
+          session.mode !== "payment" ||
+          session.currency?.toUpperCase() !== req.user.currency ||
+          session.amount_total !== order.total ||
+          !session.id ||
+          !session.url
+        )
+          fail(
+            503,
+            "Stripe returned a Checkout session that does not match this order",
+          );
+        const { rows: linked } = await db.query(
+          "UPDATE orders SET checkout_session_id=$1 WHERE id=$2 AND user_id=$3 AND status='pending' AND (checkout_session_id IS NULL OR checkout_session_id=$1) RETURNING id",
+          [session.id, order.id, req.user.id],
+        );
+        if (!linked[0])
+          fail(409, "Order changed while preparing its Checkout session");
+        res.status(201).json({ ...order, checkout_url: session.url });
       } else res.status(201).json(order);
     }),
   );
@@ -1325,52 +1256,39 @@ export function createApp(db, options = {}) {
           "SELECT * FROM orders WHERE id=$1 AND user_id=$2 FOR UPDATE",
           [id, req.user.id],
         );
-        if (!rows[0]) fail(404, "Order not found");
-        if (rows[0].status !== "pending")
+        const order = rows[0];
+        if (!order) fail(404, "Order not found");
+        if (order.status !== "pending")
           fail(409, "Only pending payments can be cancelled");
         if (!stripe) fail(503, "Stripe configuration required");
-        if (!rows[0].checkout_session_id)
+        if (!order.checkout_session_id)
           fail(409, "Payment state must be reconciled by an administrator");
-        const s = await stripe.checkout.sessions.retrieve(
-          rows[0].checkout_session_id,
+        const session = await stripe.checkout.sessions.retrieve(
+          order.checkout_session_id,
         );
-        if (s.metadata?.order_id !== id || s.metadata?.user_id !== req.user.id)
+        if (
+          session.id !== order.checkout_session_id ||
+          session.metadata?.kind !== "sale" ||
+          session.metadata?.order_id !== id ||
+          session.metadata?.user_id !== req.user.id ||
+          session.mode !== "payment" ||
+          session.amount_total !== order.total ||
+          session.currency?.toUpperCase() !== req.user.currency
+        )
           fail(409, "Payment identity mismatch");
-        if (s.status === "complete")
+        if (session.status === "complete" || session.payment_status === "paid")
           fail(409, "Payment has completed; wait for confirmation");
-        if (s.status === "open") await stripe.checkout.sessions.expire(s.id);
+        if (session.status === "open") {
+          const expired = await stripe.checkout.sessions.expire(session.id);
+          if (expired.status !== "expired")
+            fail(409, "Stripe checkout could not be safely cancelled");
+        }
         await releaseOrder(c, id, req.user.id);
       });
       res.json({ ok: true });
     }),
   );
-  app.post(
-    "/api/billing/checkout",
-    account,
-    asyncRoute(async (req, res) => {
-      if (!stripe) fail(503, "Billing requires Stripe configuration");
-      const module = z
-        .enum(["base", "restaurant", "salon", "multi_location", "extra_users"])
-        .parse(req.body.module);
-      if (module !== "base" && process.env.ENABLE_MODULE_BILLING !== "true")
-        fail(
-          409,
-          "Module billing is disabled until specialized workflows are delivered",
-        );
-      const key = `STRIPE_${module.toUpperCase()}_${req.user.currency}`;
-      const price = process.env[key];
-      if (!price) fail(503, "Price has not been configured");
-      const s = await stripe.checkout.sessions.create({
-        mode: "payment",
-        customer_email: req.user.email,
-        line_items: [{ price, quantity: 1 }],
-        metadata: { kind: "license", user_id: req.user.id, module },
-        success_url: `${url}/?billing=success`,
-        cancel_url: `${url}/?billing=cancelled`,
-      });
-      res.json({ url: s.url });
-    }),
-  );
+  registerStripeBillingRoutes(app, { db, stripe, url, account, asyncRoute });
   app.get("/api/admin/me", admin, (req, res) =>
     res.json({ email: req.user.email, kind: "admin" }),
   );
@@ -1550,7 +1468,7 @@ export function createApp(db, options = {}) {
         ),
       ]);
       const history = await db.query(
-        "SELECT EXISTS(SELECT 1 FROM orders WHERE user_id=$1) OR EXISTS(SELECT 1 FROM license_payments WHERE user_id=$1) AS has_financial_history",
+        "SELECT EXISTS(SELECT 1 FROM orders WHERE user_id=$1) OR EXISTS(SELECT 1 FROM license_payments WHERE user_id=$1) OR EXISTS(SELECT 1 FROM billing_checkout_sessions WHERE user_id=$1 AND status='open') AS has_financial_history",
         [id],
       );
       res.json({
@@ -1595,11 +1513,14 @@ export function createApp(db, options = {}) {
         }
         if (b.currency !== rows[0].currency) {
           const history = await c.query(
-            "SELECT EXISTS(SELECT 1 FROM orders WHERE user_id=$1) OR EXISTS(SELECT 1 FROM license_payments WHERE user_id=$1) AS has_history",
+            "SELECT EXISTS(SELECT 1 FROM orders WHERE user_id=$1) OR EXISTS(SELECT 1 FROM license_payments WHERE user_id=$1) OR EXISTS(SELECT 1 FROM billing_checkout_sessions WHERE user_id=$1 AND status='open') AS has_history",
             [id],
           );
           if (history.rows[0].has_history)
-            fail(409, "Currency cannot change after sales or payment history");
+            fail(
+              409,
+              "Currency cannot change after sales, payment history, or while a checkout is open",
+            );
         }
         await c.query(
           "UPDATE users SET email=$1,business_name=$2,currency=$3 WHERE id=$4",
@@ -1750,20 +1671,37 @@ export function createApp(db, options = {}) {
         order.checkout_session_id,
       );
       if (
+        session.id !== order.checkout_session_id ||
+        session.metadata?.kind !== "sale" ||
         session.metadata?.order_id !== order.id ||
-        session.metadata?.user_id !== businessId
+        session.metadata?.user_id !== businessId ||
+        session.mode !== "payment" ||
+        session.amount_total !== order.total
       )
         fail(409, "Payment identity mismatch");
+      const business = (
+        await db.query("SELECT currency FROM users WHERE id=$1", [businessId])
+      ).rows[0];
+      if (!business) fail(404, "Business not found");
+      if (session.currency?.toUpperCase() !== business.currency)
+        fail(409, "Payment currency mismatch");
       if (session.status === "complete" || session.payment_status === "paid")
         fail(409, "Payment completed; the order cannot be marked failed");
-      if (session.status === "open")
-        await stripe.checkout.sessions.expire(session.id);
+      if (session.status === "open") {
+        const expired = await stripe.checkout.sessions.expire(session.id);
+        if (expired.status !== "expired")
+          fail(409, "Stripe checkout could not be safely cancelled");
+      }
       await transaction(db, async (c) => {
         const { rows: locked } = await c.query(
-          "SELECT status FROM orders WHERE id=$1 AND user_id=$2 FOR UPDATE",
+          "SELECT status,checkout_session_id FROM orders WHERE id=$1 AND user_id=$2 FOR UPDATE",
           [orderId, businessId],
         );
-        if (!locked[0] || locked[0].status !== "pending")
+        if (
+          !locked[0] ||
+          locked[0].status !== "pending" ||
+          locked[0].checkout_session_id !== session.id
+        )
           fail(409, "Order status changed; refresh and try again");
         await releaseOrder(c, orderId, businessId);
         await c.query(
