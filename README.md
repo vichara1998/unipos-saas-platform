@@ -64,7 +64,7 @@ For setup details, login recovery, PostgreSQL workflows, and production guidance
 
 ## Email delivery with Brevo
 
-UniPOS sends email only for new business registration: the admin approval notification, approval or rejection notice, and the approved business's password setup link. Businesses create and confirm their password after opening the activation link in the approval email. The local development server uses the SMTP settings from `.env` too; local mode only disables live payments. To send these emails using Brevo's free email service, create a Brevo account, verify a sender address or domain, then obtain the SMTP login and SMTP key from Brevo's SMTP settings (the SMTP key is not the API key).
+UniPOS sends registration and account lifecycle messages, receipts for paid orders, and license-expiration reminders through SMTP. Businesses create and confirm their password after opening the activation link in the approval email. The local development server uses the SMTP settings from `.env` too; local mode only disables live payments. To send email using Brevo's free email service, create a Brevo account, verify a sender address or domain, then obtain the SMTP login and SMTP key from Brevo's SMTP settings (the SMTP key is not the API key).
 
 Configure the backend environment:
 
@@ -76,7 +76,7 @@ SMTP_PASSWORD=your-brevo-smtp-key
 MAIL_FROM=UniPOS <no-reply@your-verified-domain.com>
 ```
 
-Replace the sample values with your Brevo credentials and verified sender. Port `587` is also supported; use `2525` if port `587` times out before the SMTP greeting. Keep credentials in the deployment's secret environment or `.env`; never commit them. Restart the backend after configuration. The mail worker sends registration-related messages every 15 seconds. After approval, admins can resend the password setup link for businesses that have not set a password yet.
+Replace the sample values with your Brevo credentials and verified sender. Port `587` is also supported; use `2525` if port `587` times out before the SMTP greeting. Keep credentials in the deployment's secret environment or `.env`; never commit them. Restart the backend after configuration. The mail worker polls the outbox every 15 seconds. Receipts can be emailed from a paid order's receipt view. License reminders are queued for the 30-, 7-, and 0-day expiry thresholds by `npm run reminders`; schedule that command once daily in production. After approval, admins can resend the password setup link for businesses that have not set a password yet.
 
 Administrators can temporarily suspend a business and reactivate it later, or permanently delete the account and its UniPOS records. Permanent deletion requires typing the business name and is blocked while a card payment is pending; external Stripe records and the audit log are retained.
 
@@ -89,6 +89,7 @@ npm run dev:frontend   # frontend only
 npm run dev:backend    # backend only
 npm run db:migrate     # apply database schema changes
 npm run db:seed        # seed demo/development data
+npm run reminders      # queue due license reminders (schedule daily)
 npm run demo           # production-style local build preview
 npm test               # run API integration tests
 npm run build          # build the frontend
