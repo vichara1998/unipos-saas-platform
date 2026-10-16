@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createStorage } from "../src/storage.js";
+import { api, createStorage } from "../src/storage.js";
 
 function memoryDatabase() {
   const stores = { cache: new Map(), queue: new Map() };
@@ -61,4 +61,52 @@ test("offline orders must have an account before persistence", async () => {
     queue.put({ client_id: "unowned", payload: {}, preview: {} }),
     /must belong to an account/,
   );
+});
+
+test("API reports useful errors when the server response is empty or invalid", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(null, { status: 502 });
+    await assert.rejects(api("/auth/login", {}), {
+      code: "EMPTY_RESPONSE",
+      message:
+        "The server returned an empty response (HTTP 502). Please try again.",
+      status: 502,
+    });
+
+    globalThis.fetch = async () =>
+      new Response("upstream unavailable", { status: 502 });
+    await assert.rejects(api("/auth/login", {}), {
+      code: "INVALID_RESPONSE",
+      message:
+        "The server returned an invalid response (HTTP 502). Please try again.",
+      status: 502,
+    });
+
+    globalThis.fetch = async () => new Response(null, { status: 200 });
+    await assert.rejects(api("/auth/login", {}), {
+      code: "EMPTY_RESPONSE",
+      message: "The server returned an empty response. Please try again.",
+      status: 200,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("API preserves JSON errors returned by the server", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ error: "Invalid email or password" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    await assert.rejects(api("/auth/login", {}), {
+      message: "Invalid email or password",
+      status: 401,
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
