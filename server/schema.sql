@@ -49,6 +49,18 @@ CREATE TABLE IF NOT EXISTS promotions (id uuid PRIMARY KEY, user_id uuid REFEREN
 CREATE TABLE IF NOT EXISTS orders (id uuid PRIMARY KEY, user_id uuid REFERENCES users(id) NOT NULL, client_id uuid NOT NULL, items_json jsonb NOT NULL, subtotal integer NOT NULL, discount_amount integer NOT NULL, total integer NOT NULL, payment_method text NOT NULL CHECK(payment_method IN ('cash','card')), cash_received integer, promo_id uuid, status text NOT NULL DEFAULT 'paid' CHECK(status IN ('pending','paid','failed')), stripe_payment_id text UNIQUE, checkout_session_id text UNIQUE, timestamp timestamptz NOT NULL DEFAULT now(), UNIQUE(user_id,client_id));
 CREATE INDEX IF NOT EXISTS orders_tenant ON orders(user_id,timestamp);
 CREATE TABLE IF NOT EXISTS license_payments (id uuid PRIMARY KEY, user_id uuid REFERENCES users(id) NOT NULL, stripe_payment_id text UNIQUE NOT NULL, amount integer NOT NULL, module text NOT NULL, paid_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS billing_checkout_sessions (
+ session_id text PRIMARY KEY,
+ user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ module text NOT NULL,
+ currency text NOT NULL CHECK(currency IN ('LKR','USD')),
+ price_id text NOT NULL,
+ status text NOT NULL DEFAULT 'open' CHECK(status IN ('open','paid','expired')),
+ payment_intent text UNIQUE,
+ created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS billing_checkout_open_business_module
+ ON billing_checkout_sessions(user_id,module) WHERE status='open';
 CREATE TABLE IF NOT EXISTS module_licenses (user_id uuid REFERENCES users(id), module text NOT NULL, expires_at timestamptz NOT NULL, PRIMARY KEY(user_id,module));
 CREATE TABLE IF NOT EXISTS webhook_events (id text PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE IF NOT EXISTS mail_outbox (id uuid PRIMARY KEY, recipient text NOT NULL, subject text NOT NULL, html text NOT NULL, message_type text NOT NULL DEFAULT 'other' CHECK(message_type IN ('registration','other')), sent_at timestamptz, attempts integer NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now());
