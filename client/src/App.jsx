@@ -11,23 +11,23 @@ import {
   WifiOff,
   RefreshCw,
   Store,
-  CreditCard,
   Menu,
-  ListChecks,
 } from "lucide-react";
 
 import { api, cache, queue } from "./storage.js";
 
 import {
-  nav,
   navForFeatures,
   active,
-  money,
   licenseRemaining,
   persistLicenseRemaining,
   syncLicenseClock,
   moduleManifest,
 } from "./utils.js";
+import { logoutAccount, restoreCachedAccount } from "./app/account.js";
+import { adminNav, useNavigation } from "./app/navigation.js";
+import { syncQueuedOrders } from "./app/offlineSync.js";
+import { useWorkspaceState } from "./app/useWorkspaceState.js";
 
 import { Auth } from "./components/auth.jsx";
 
@@ -65,42 +65,46 @@ function AdditionalModuleManagement({ moduleKey, feature }) {
   );
 }
 
-function savedWorkspacePage(user, isAdmin, availableFeatures) {
-  const defaultPage = isAdmin ? "Businesses" : "Overview";
-  const key = `unipos:last-page:${isAdmin ? "admin" : user.id}`;
-  const savedPage = localStorage.getItem(key);
-  const availablePages = isAdmin
-    ? ["Businesses", "Revenue", "Feature requests"]
-    : [
-        ...nav.map(([name]) => name),
-        ...availableFeatures
-          .filter((feature) => feature.enabled)
-          .map((feature) => moduleManifest[feature.module_key]?.page)
-          .filter(Boolean),
-      ];
-  return availablePages.includes(savedPage) ? savedPage : defaultPage;
-}
-
 export function App() {
   const isAdmin = location.pathname.startsWith("/superadmin");
   const [theme, setTheme] = useState(localStorage.getItem("theme") || "light");
-  const [user, setUser] = useState(null),
-    [loading, setLoading] = useState(true),
-    [page, setPage] = useState(isAdmin ? "Businesses" : "Overview"),
-    [toast, setToast] = useState(""),
-    [online, setOnline] = useState(navigator.onLine),
-    [mobile, setMobile] = useState(false);
-  const [products, setProducts] = useState([]),
-    [promos, setPromos] = useState([]),
-    [orders, setOrders] = useState([]),
-    [businesses, setBusinesses] = useState([]),
-    [stats, setStats] = useState(null),
-    [pending, setPending] = useState([]),
-    [busy, setBusy] = useState(false);
-  const [features, setFeatures] = useState([]);
-  const [pageReady, setPageReady] = useState(false);
+  const [toast, setToast] = useState("");
+  const [online, setOnline] = useState(navigator.onLine);
+  const [busy, setBusy] = useState(false);
   const [, tickLicense] = useState(0);
   const [restaurantTable, setRestaurantTable] = useState(null);
+  const notify = (m) => {
+    setToast(m);
+    setTimeout(() => setToast(""), 5500);
+  };
+  const {
+    user,
+    setUser,
+    loading,
+    setLoading,
+    products,
+    setProducts,
+    promos,
+    setPromos,
+    orders,
+    setOrders,
+    businesses,
+    stats,
+    pending,
+    setPending,
+    features,
+    setFeatures,
+    load,
+  } = useWorkspaceState(isAdmin, notify);
+  const {
+    page,
+    setPage,
+    setPageReady,
+    mobile,
+    setMobile,
+    restorePage,
+    selectPage,
+  } = useNavigation(isAdmin, user);
   useEffect(() => {
     const timer = setInterval(() => tickLicense((tick) => tick + 1), 60000);
     return () => clearInterval(timer);
@@ -116,21 +120,10 @@ export function App() {
       window.removeEventListener("pagehide", persist);
     };
   }, [isAdmin, user?.id, user?.license_remaining_ms, user?.license_clock_started_at]);
-  const notify = (m) => {
-    setToast(m);
-    setTimeout(() => setToast(""), 5500);
-  };
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("theme", theme);
   }, [theme]);
-  useEffect(() => {
-    if (!pageReady || !user) return;
-    localStorage.setItem(
-      `unipos:last-page:${isAdmin ? "admin" : user.id}`,
-      page,
-    );
-  }, [isAdmin, page, pageReady, user?.id]);
   useEffect(() => {
     const f = () => setOnline(navigator.onLine);
     window.addEventListener("online", f);
@@ -140,51 +133,6 @@ export function App() {
       window.removeEventListener("offline", f);
     };
   }, []);
-  async function load(u = user) {
-    if (!u) return;
-    try {
-      if (isAdmin) {
-        const [b, s] = await Promise.all([
-          api("/admin/businesses"),
-          api("/admin/revenue"),
-        ]);
-        setBusinesses(b);
-        setStats(s);
-        return [];
-      } else {
-        const a = syncLicenseClock(await api("/account"));
-        setUser(a);
-        setFeatures([]);
-        const cachedAccount = { ...a };
-        delete cachedAccount.license_clock_started_at;
-        await cache.set("account", cachedAccount);
-        let loadedFeatures = [];
-        if (active(a)) {
-          const [p, pr, o, f] = await Promise.all([
-            api("/products"),
-            api("/promotions"),
-            api("/orders"),
-            api("/features"),
-          ]);
-          setProducts(p);
-          setPromos(pr);
-          setOrders(o);
-          setFeatures(f.modules);
-          loadedFeatures = f.modules;
-          await cache.set("catalog:" + a.id, { products: p, promos: pr });
-        }
-        setPending(await queue.all(a.id));
-        return loadedFeatures;
-      }
-    } catch (e) {
-      if (e.status === 401) {
-        setUser(null);
-        await cache.clear();
-      }
-      notify(e.message);
-      return [];
-    }
-  }
   useEffect(() => {
     (async () => {
       try {
@@ -192,12 +140,10 @@ export function App() {
         const u = isAdmin ? response : syncLicenseClock(response);
         setUser(u);
         const availableFeatures = await load(u);
-        setPage(savedWorkspacePage(u, isAdmin, availableFeatures));
-        setPageReady(true);
+        restorePage(u, availableFeatures);
       } catch (e) {
         if (e.network && !isAdmin) {
-          const cached = await cache.get("account");
-          const u = cached ? syncLicenseClock(cached, true) : null;
+          const u = await restoreCachedAccount(cache);
           if (u && active(u)) {
             setUser(u);
             setFeatures([]);
@@ -205,8 +151,7 @@ export function App() {
             setProducts(c?.products || []);
             setPromos(c?.promos || []);
             setPending(await queue.all(u.id));
-            setPage(savedWorkspacePage(u, false, []));
-            setPageReady(true);
+            restorePage(u, []);
           }
         }
       } finally {
@@ -218,21 +163,7 @@ export function App() {
     if (!user || isAdmin || !navigator.onLine) return;
     setBusy(true);
     try {
-      for (const q of await queue.all(user.id)) {
-        if (q.error) continue;
-        try {
-          const o = await api("/orders", q.payload);
-          if (o.total !== q.preview.total) {
-            await queue.put({
-              ...q,
-              error: `Synced at current prices. Server total ${money(o.total, user.currency)} differs from offline estimate ${money(q.preview.total, user.currency)}. Receipt ${o.id}. Reconcile cash.`,
-            });
-          } else await queue.remove(q.client_id);
-        } catch (e) {
-          if (e.network) break;
-          await queue.put({ ...q, error: e.message });
-        }
-      }
+      await syncQueuedOrders({ user, queue, api });
       await load();
     } finally {
       setBusy(false);
@@ -262,8 +193,7 @@ export function App() {
       return;
     }
     try {
-      await api(isAdmin ? "/admin/logout" : "/auth/logout", {});
-      await cache.clear();
+      await logoutAccount({ isAdmin, api, cache });
       setUser(null);
       setPageReady(false);
       setProducts([]);
@@ -311,8 +241,7 @@ export function App() {
             setUser(account);
             setPageReady(false);
             const availableFeatures = await load(account);
-            setPage(savedWorkspacePage(account, isAdmin, availableFeatures));
-            setPageReady(true);
+            restorePage(account, availableFeatures);
           }}
           notify={notify}
         />
@@ -323,11 +252,6 @@ export function App() {
         )}
       </>
     );
-  const adminNav = [
-    ["Businesses", Store],
-    ["Revenue", CreditCard],
-    ["Feature requests", ListChecks],
-  ];
   return (
     <div className="shell">
       <aside className={"sidebar " + (mobile ? "open" : "")}>
@@ -354,8 +278,7 @@ export function App() {
                   key={n}
                   className={page === n ? "selected" : ""}
                   onClick={() => {
-                    setPage(n);
-                    setMobile(false);
+                    selectPage(n);
                   }}
                 >
                   <I size={19} />
@@ -374,8 +297,7 @@ export function App() {
                     className={page === n ? "selected" : ""}
                     onClick={() => {
                       if (n !== "Point of sale") setRestaurantTable(null);
-                      setPage(n);
-                      setMobile(false);
+                      selectPage(n);
                     }}
                   >
                     <I size={19} />
