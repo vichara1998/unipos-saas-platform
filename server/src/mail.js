@@ -20,17 +20,31 @@ export const escapeHtml = (s) =>
         c
       ],
   );
+
+const notificationTypes = new Set([
+  "receipt",
+  "notification",
+  "license_reminder",
+]);
+
 export async function mail(db, to, subject, body, messageType) {
-  if (messageType !== "registration")
-    throw new Error("Only registration emails can be queued");
+  if (messageType !== "registration" && !notificationTypes.has(messageType))
+    throw new Error("Unsupported email message type");
+  // Older installations constrain message_type to registration/other. Keep
+  // that schema compatible while marking the explicitly approved notification
+  // classes in the stored HTML so the worker never drains arbitrary "other"
+  // rows.
+  const storedType = messageType === "registration" ? "registration" : "other";
+  const typeMarker =
+    storedType === "other" ? `<!--unipos-mail-type:${messageType}-->` : "";
   await db.query(
     "INSERT INTO mail_outbox(id,recipient,subject,html,message_type) VALUES($1,$2,$3,$4,$5)",
     [
       randomUUID(),
       to,
       subject,
-      `<div style="font-family:Arial;color:#20352c;max-width:560px;margin:auto"><h1 style="color:#176c54">UniPOS</h1>${body}<hr><p>Mindaura International · Your business, in order</p></div>`,
-      messageType,
+      `${typeMarker}<div style="font-family:Arial;color:#20352c;max-width:560px;margin:auto"><h1 style="color:#176c54">UniPOS</h1>${body}<hr><p>Mindaura International · Your business, in order</p></div>`,
+      storedType,
     ],
   );
 }
@@ -41,7 +55,7 @@ export async function flushMail(db) {
   try {
     await c.query("BEGIN");
     const { rows } = await c.query(
-      "SELECT * FROM mail_outbox WHERE message_type='registration' AND sent_at IS NULL AND attempts<10 ORDER BY created_at LIMIT 25 FOR UPDATE SKIP LOCKED",
+      "SELECT * FROM mail_outbox WHERE (message_type='registration' OR (message_type='other' AND (html LIKE '<!--unipos-mail-type:receipt-->%' OR html LIKE '<!--unipos-mail-type:notification-->%' OR html LIKE '<!--unipos-mail-type:license_reminder-->%'))) AND sent_at IS NULL AND attempts<10 ORDER BY created_at LIMIT 25 FOR UPDATE SKIP LOCKED",
     );
     for (const m of rows) {
       try {
