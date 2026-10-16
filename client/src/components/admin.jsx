@@ -16,6 +16,36 @@ import { api } from "../storage.js";
 import { Badge, Empty, Field, Metric, Modal, PageHead } from "./ui.jsx";
 import { BusinessWorkspace } from "./business-workspace.jsx";
 
+function localDateValue(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
+function licenseExpiryDateBounds(expiry) {
+  const now = new Date(),
+    currentExpiry = new Date(expiry),
+    base = new Date(
+      Math.max(
+        now.getTime(),
+        Number.isFinite(currentExpiry.getTime())
+          ? currentExpiry.getTime()
+          : now.getTime(),
+      ),
+    );
+  const minDate = new Date(now);
+  minDate.setDate(minDate.getDate() + 1);
+  base.setDate(base.getDate() + 730);
+  return {
+    min: localDateValue(minDate),
+    max: localDateValue(base),
+  };
+}
+
 export function Admin({ page, businesses, stats, reload, notify }) {
   const [filter, setFilter] = useState("all"),
     [search, setSearch] = useState(""),
@@ -25,6 +55,12 @@ export function Admin({ page, businesses, stats, reload, notify }) {
     [featureRequests, setFeatureRequests] = useState([]),
     [requestBusy, setRequestBusy] = useState(false),
     [busy, setBusy] = useState(false);
+  const expiryBounds = action
+      ? licenseExpiryDateBounds(action.business.license_expiry)
+      : null,
+    currentExpiryDate = action
+      ? localDateValue(action.business.license_expiry)
+      : "";
   useEffect(() => {
     if (page !== "Feature requests") return;
     api("/admin/feature-requests")
@@ -104,6 +140,12 @@ export function Admin({ page, businesses, stats, reload, notify }) {
           action: action.kind,
           reason: f.reason || "",
           days: Number(f.days || 365),
+          ...(action.kind === "set_license_expiry"
+            ? {
+                expiry_date: f.expiry_date,
+                timezone_offset: new Date().getTimezoneOffset(),
+              }
+            : {}),
         });
       }
       setAction(null);
@@ -422,10 +464,13 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                               className="text-button"
                               type="button"
                               onClick={() =>
-                                setAction({ business: b, kind: "extend" })
+                                setAction({
+                                  business: b,
+                                  kind: "set_license_expiry",
+                                })
                               }
                             >
-                              Extend
+                              Set license expiry
                             </button>
                             <button
                               disabled={busy}
@@ -439,16 +484,31 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                             </button>
                           </>
                         ) : b.status === "revoked" ? (
-                          <button
-                            disabled={busy}
-                            className="text-button"
-                            type="button"
-                            onClick={() =>
-                              setAction({ business: b, kind: "reactivate" })
-                            }
-                          >
-                            Reactivate
-                          </button>
+                          <>
+                            <button
+                              disabled={busy}
+                              className="text-button"
+                              type="button"
+                              onClick={() =>
+                                setAction({ business: b, kind: "reactivate" })
+                              }
+                            >
+                              Reactivate
+                            </button>
+                            <button
+                              disabled={busy}
+                              className="text-button"
+                              type="button"
+                              onClick={() =>
+                                setAction({
+                                  business: b,
+                                  kind: "set_license_expiry",
+                                })
+                              }
+                            >
+                              Set license expiry
+                            </button>
+                          </>
                         ) : null}
                         <button
                           className="text-button danger"
@@ -473,7 +533,9 @@ export function Admin({ page, businesses, stats, reload, notify }) {
           title={
             action.kind === "delete"
               ? "Permanently delete account"
-              : `${action.kind[0].toUpperCase() + action.kind.slice(1)} account`
+              : action.kind === "set_license_expiry"
+                ? "Set license expiry"
+                : `${action.kind[0].toUpperCase() + action.kind.slice(1)} account`
           }
           close={() => setAction(null)}
         >
@@ -486,17 +548,28 @@ export function Admin({ page, businesses, stats, reload, notify }) {
                 <textarea name="reason" required maxLength="500" />
               </Field>
             )}
-            {action.kind === "extend" && (
-              <Field label="Additional days">
-                <input
-                  name="days"
-                  type="number"
-                  min="1"
-                  max="730"
-                  defaultValue="365"
-                  required
-                />
-              </Field>
+            {action.kind === "set_license_expiry" && (
+              <>
+                <p>
+                  Current expiry: {date(action.business.license_expiry)}. Pick
+                  the new expiry date. It must be after today and can be up to
+                  730 days beyond the current expiry.
+                </p>
+                <Field label="License valid through">
+                  <input
+                    name="expiry_date"
+                    type="date"
+                    min={expiryBounds.min}
+                    max={expiryBounds.max}
+                    defaultValue={
+                      currentExpiryDate >= expiryBounds.min
+                        ? currentExpiryDate
+                        : expiryBounds.min
+                    }
+                    required
+                  />
+                </Field>
+              </>
             )}
             {action.kind === "revoke" && (
               <p>All current sessions will be revoked immediately.</p>
@@ -533,7 +606,10 @@ export function Admin({ page, businesses, stats, reload, notify }) {
               </>
             )}
             <button className="primary full" disabled={busy}>
-              Confirm {action.kind}
+              Confirm{" "}
+              {action.kind === "set_license_expiry"
+                ? "license expiry"
+                : action.kind}
               <Check size={16} />
             </button>
           </form>
