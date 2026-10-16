@@ -25,14 +25,35 @@ test("mail worker reports incomplete SMTP credentials", async () => {
   }
 });
 
-test("only registration emails can be queued", async () => {
+test("only explicit supported email types can be queued", async () => {
   await assert.rejects(
     mail({}, "person@example.com", "Receipt", "<p>Receipt</p>", "other"),
-    /Only registration emails can be queued/,
+    /Unsupported email message type/,
   );
 });
 
-test("mail worker selects registration emails only", async () => {
+test("non-registration mail uses the compatible outbox type and explicit marker", async () => {
+  for (const type of ["receipt", "notification"]) {
+    let inserted;
+    await mail(
+      {
+        async query(query, params) {
+          inserted = { query, params };
+          return { rows: [] };
+        },
+      },
+      "person@example.com",
+      "Receipt",
+      "<p>Receipt</p>",
+      type,
+    );
+    assert.match(inserted.query, /message_type/);
+    assert.equal(inserted.params[4], "other");
+    assert.match(inserted.params[3], new RegExp(`^<!--unipos-mail-type:${type}-->`));
+  }
+});
+
+test("mail worker selects registration and only explicitly marked notifications", async () => {
   const keys = [
     "SMTP_HOST",
     "SMTP_PORT",
@@ -67,6 +88,9 @@ test("mail worker selects registration emails only", async () => {
   try {
     await flushMail(db);
     assert.match(selectQuery, /message_type='registration'/);
+    assert.match(selectQuery, /unipos-mail-type:receipt/);
+    assert.match(selectQuery, /unipos-mail-type:notification/);
+    assert.match(selectQuery, /unipos-mail-type:license_reminder/);
   } finally {
     for (const key of keys) {
       if (previous[key] === undefined) delete process.env[key];
