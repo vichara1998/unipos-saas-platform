@@ -1448,7 +1448,7 @@ test("Password setup after email activation works for category-selected registra
     200,
   );
 });
-test("Webhook requires signature, deduplicates licenses and does not activate rejected accounts", async () => {
+test("License webhooks verify checkout, preserve early-renewal time, and deduplicate payments", async () => {
   assert.equal(
     (await request(app).post("/api/stripe/webhook").send("{}")).status,
     400,
@@ -1459,34 +1459,149 @@ test("Webhook requires signature, deduplicates licenses and does not activate re
   await db.query("UPDATE users SET status='rejected' WHERE id=$1", [
     pending.id,
   ]);
-  const stripe = new Stripe("sk_test_not_real");
-  const event = {
-    id: "evt_test1",
-    type: "checkout.session.completed",
-    data: {
-      object: {
-        id: "cs_test1",
-        payment_status: "paid",
-        amount_total: 19900,
-        currency: "usd",
-        metadata: { kind: "license", module: "base", user_id: pending.id },
+  process.env.STRIPE_BASE_LKR = "price_base_lkr_test";
+  process.env.STRIPE_BASE_USD = "price_base_usd_test";
+  const real = new Stripe("sk_test_not_real");
+  const sessions = new Map();
+  const fake = {
+    webhooks: real.webhooks,
+    checkout: {
+      sessions: {
+        retrieve: async (id) => sessions.get(id),
       },
     },
   };
+  const webhookApp = createApp(db, { stripe: fake });
+  const earlyExpiry = (
+    await db.query("SELECT license_expiry FROM users WHERE id=$1", [id1])
+  ).rows[0].license_expiry;
+  const earlyPayment = {
+    id: "cs_test_early",
+    mode: "payment",
+    status: "complete",
+    payment_status: "paid",
+    amount_total: 19900,
+    currency: "lkr",
+    client_reference_id: id1,
+    payment_intent: "pi_test_early",
+    metadata: { kind: "license", module: "base", user_id: id1 },
+    line_items: {
+      data: [
+        {
+          price: { id: "price_base_lkr_test" },
+          quantity: 1,
+          amount_total: 19900,
+        },
+      ],
+    },
+  };
+  const rejectedPayment = {
+    ...earlyPayment,
+    id: "cs_test_rejected",
+    client_reference_id: pending.id,
+    payment_intent: "pi_test_rejected",
+    currency: "usd",
+    metadata: { kind: "license", module: "base", user_id: pending.id },
+    line_items: {
+      data: [
+        {
+          price: { id: "price_base_usd_test" },
+          quantity: 1,
+          amount_total: 19900,
+        },
+      ],
+    },
+  };
+  sessions.set(earlyPayment.id, earlyPayment);
+  sessions.set(rejectedPayment.id, rejectedPayment);
+  await db.query(
+    "INSERT INTO billing_checkout_sessions(session_id,user_id,module,currency,price_id) VALUES($1,$2,'base','LKR',$3),($4,$5,'base','USD',$6)",
+    [
+      earlyPayment.id,
+      id1,
+      "price_base_lkr_test",
+      rejectedPayment.id,
+      pending.id,
+      "price_base_usd_test",
+    ],
+  );
   async function send(e) {
     const payload = JSON.stringify(e);
-    const sig = stripe.webhooks.generateTestHeaderString({
+    const sig = real.webhooks.generateTestHeaderString({
       payload,
       secret: process.env.STRIPE_WEBHOOK_SECRET,
     });
-    return request(app)
+    return request(webhookApp)
       .post("/api/stripe/webhook")
       .set("Content-Type", "application/json")
       .set("stripe-signature", sig)
       .send(payload);
   }
-  assert.equal((await send(event)).status, 200);
-  assert.equal((await send(event)).status, 200);
+  function event(session, id) {
+    return {
+      id,
+      type: "checkout.session.completed",
+      data: { object: session },
+    };
+  }
+  assert.equal((await send(event(earlyPayment, "evt_test_early"))).status, 200);
+  assert.equal(
+    (await send(event(earlyPayment, "evt_test_early_duplicate"))).status,
+    200,
+  );
+  const renewed = (await db.query("SELECT * FROM users WHERE id=$1", [id1]))
+    .rows[0];
+  assert.ok(
+    Math.abs(
+      new Date(renewed.license_expiry) - new Date(earlyExpiry) - 365 * 86400000,
+    ) < 3000,
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT * FROM license_payments WHERE stripe_payment_id=$1",
+        ["pi_test_early"],
+      )
+    ).rows.length,
+    1,
+  );
+  const mismatchedPayment = {
+    ...earlyPayment,
+    id: "cs_test_mismatch",
+    payment_intent: "pi_test_mismatch",
+    line_items: {
+      data: [
+        {
+          price: { id: "price_wrong" },
+          quantity: 1,
+          amount_total: 19900,
+        },
+      ],
+    },
+  };
+  sessions.set(mismatchedPayment.id, mismatchedPayment);
+  await db.query(
+    "INSERT INTO billing_checkout_sessions(session_id,user_id,module,currency,price_id) VALUES($1,$2,'base','LKR',$3)",
+    [mismatchedPayment.id, id1, "price_base_lkr_test"],
+  );
+  const badEvent = event(mismatchedPayment, "evt_test_price_mismatch");
+  assert.equal((await send(badEvent)).status, 409);
+  mismatchedPayment.line_items.data[0].price.id = "price_base_lkr_test";
+  sessions.set(mismatchedPayment.id, mismatchedPayment);
+  assert.equal((await send(badEvent)).status, 200);
+  assert.equal(
+    (
+      await db.query(
+        "SELECT count(*)::int AS count FROM license_payments WHERE stripe_payment_id=$1",
+        ["pi_test_mismatch"],
+      )
+    ).rows[0].count,
+    1,
+  );
+  assert.equal(
+    (await send(event(rejectedPayment, "evt_test_rejected"))).status,
+    200,
+  );
   const u = (await db.query("SELECT * FROM users WHERE id=$1", [pending.id]))
     .rows[0];
   assert.equal(u.status, "rejected");
@@ -1611,15 +1726,30 @@ test("Card order remains pending until signed payment; expiry releases stock exa
       sessions: {
         create: async (body) => {
           const id = "cs_card_" + ++n;
+          const item = body.line_items[0];
+          const amountTotal = item.price_data?.unit_amount ?? 19900;
+          const currency = item.price_data?.currency ?? "lkr";
+          const priceId = item.price ?? "price_base_lkr_test";
           const session = {
             id,
             url: "https://checkout.stripe.com/test",
             status: "open",
             payment_status: "unpaid",
-            amount_total: body.line_items[0].price_data.unit_amount,
-            currency: body.line_items[0].price_data.currency,
+            mode: body.mode,
+            amount_total: amountTotal,
+            currency,
             metadata: body.metadata,
+            client_reference_id: body.client_reference_id,
             payment_intent: "pi_" + n,
+            line_items: {
+              data: [
+                {
+                  price: { id: priceId },
+                  quantity: item.quantity,
+                  amount_total: amountTotal,
+                },
+              ],
+            },
           };
           sessions.set(id, session);
           return session;
@@ -1677,9 +1807,15 @@ test("Card order remains pending until signed payment; expiry releases stock exa
         email: "customer@example.com",
       })
     ).status,
-    404,
+    409,
   );
   async function webhook(type, session, id) {
+    if (type === "checkout.session.completed")
+      sessions.set(session.id, {
+        ...sessions.get(session.id),
+        ...session,
+        status: "complete",
+      });
     const payload = JSON.stringify({ id, type, data: { object: session } });
     return request(cardApp)
       .post("/api/stripe/webhook")
@@ -1708,6 +1844,23 @@ test("Card order remains pending until signed payment; expiry releases stock exa
     (await db.query("SELECT status FROM orders WHERE id=$1", [o.id])).rows[0]
       .status,
     "paid",
+  );
+  assert.equal(
+    (
+      await mutation(agent, `/api/orders/${o.id}/receipt`, {
+        email: "customer@example.com",
+      })
+    ).status,
+    202,
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT count(*)::int AS count FROM mail_outbox WHERE recipient=$1 AND message_type='other'",
+        ["customer@example.com"],
+      )
+    ).rows[0].count,
+    1,
   );
   assert.equal(
     (
@@ -1767,6 +1920,27 @@ test("Card order remains pending until signed payment; expiry releases stock exa
       .status,
     "failed",
   );
+  process.env.STRIPE_BASE_LKR = "price_base_lkr_test";
+  const checkout = await mutation(agent, "/api/billing/checkout", {
+    module: "base",
+  });
+  assert.equal(checkout.status, 200);
+  assert.equal(checkout.body.url, "https://checkout.stripe.com/test");
+  assert.equal(
+    (
+      await db.query(
+        "SELECT session_id,status FROM billing_checkout_sessions WHERE user_id=$1 AND module='base' AND status='open'",
+        [id1],
+      )
+    ).rows[0].status,
+    "open",
+  );
+  const sessionCount = sessions.size;
+  const repeatedCheckout = await mutation(agent, "/api/billing/checkout", {
+    module: "base",
+  });
+  assert.equal(repeatedCheckout.status, 200);
+  assert.equal(sessions.size, sessionCount);
 });
 test("Production rejects plaintext HTTP and sets Secure cookies on HTTPS", async () => {
   process.env.NODE_ENV = "production";
