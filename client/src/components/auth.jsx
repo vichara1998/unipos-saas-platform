@@ -50,7 +50,25 @@ export function Auth({ admin, onLogin, notify }) {
         history.replaceState({}, "", location.pathname);
         setMode("login");
       } else {
-        onLogin(await api(admin ? "/admin/login" : "/auth/login", f));
+        let account;
+        try {
+          account = await api(admin ? "/admin/login" : "/auth/login", f);
+        } catch (error) {
+          if (
+            !["EMPTY_RESPONSE", "INVALID_RESPONSE"].includes(error.code) ||
+            error.status !== 200
+          )
+            throw error;
+          let session;
+          try {
+            session = await api(admin ? "/admin/me" : "/account");
+          } catch {
+            throw error;
+          }
+          await onLogin(session);
+          return;
+        }
+        await onLogin(account);
       }
     } catch (e) {
       notify(e.message);
