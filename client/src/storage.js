@@ -1,25 +1,58 @@
 import { openDB } from "idb";
-const db = openDB("unipos-v1", 1, {
-  upgrade(d) {
-    d.createObjectStore("cache");
-    d.createObjectStore("queue", { keyPath: "client_id" });
-  },
-});
-export const cache = {
-  get: async (k) => (await db).get("cache", k),
-  set: async (k, v) => (await db).put("cache", v, k),
-  clear: async () => {
-    const d = await db;
-    await d.clear("cache");
-    await d.clear("queue");
-  },
-};
-export const queue = {
-  all: async (userId) =>
-    (await (await db).getAll("queue")).filter((o) => o.user_id === userId),
-  put: async (o) => (await db).put("queue", o),
-  remove: async (id) => (await db).delete("queue", id),
-};
+
+export function createStorage(database) {
+  const getDatabase = () =>
+    typeof database === "function" ? database() : Promise.resolve(database);
+  return {
+    cache: {
+      get: async (key) => (await getDatabase()).get("cache", key),
+      set: async (key, value) => (await getDatabase()).put("cache", value, key),
+      clear: async () => (await getDatabase()).clear("cache"),
+    },
+    queue: {
+      all: async (userId) => {
+        if (userId == null) return [];
+        return (await (await getDatabase()).getAll("queue")).filter(
+          (order) => order.user_id === userId,
+        );
+      },
+      put: async (order) => {
+        if (order.user_id == null) {
+          throw new Error("Offline orders must belong to an account");
+        }
+        const db = await getDatabase();
+        const existing = await db.get("queue", order.client_id);
+        if (existing && existing.user_id !== order.user_id) {
+          throw new Error("Offline order belongs to another account");
+        }
+        return db.put("queue", order);
+      },
+      remove: async (clientId, userId) => {
+        if (userId == null) return false;
+        const db = await getDatabase();
+        const existing = await db.get("queue", clientId);
+        if (!existing || existing.user_id !== userId) return false;
+        await db.delete("queue", clientId);
+        return true;
+      },
+    },
+  };
+}
+
+let db;
+function getDatabase() {
+  if (!db) {
+    db = openDB("unipos-v1", 1, {
+      upgrade(database) {
+        database.createObjectStore("cache");
+        database.createObjectStore("queue", { keyPath: "client_id" });
+      },
+    });
+  }
+  return db;
+}
+
+export const { cache, queue } = createStorage(getDatabase);
 export async function api(path, body, method) {
   let r;
   try {
