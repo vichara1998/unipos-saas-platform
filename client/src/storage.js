@@ -66,10 +66,42 @@ export async function api(path, body, method) {
     e.network = true;
     throw e;
   }
-  const data = await r.json();
+  const responseText = await r.text();
+  let data;
+  if (!responseText.trim()) {
+    throw Object.assign(
+      new Error(
+        r.ok
+          ? "The server returned an empty response. Please try again."
+          : `The server returned an empty response (HTTP ${r.status}). Please try again.`,
+      ),
+      {
+        code: "EMPTY_RESPONSE",
+        status: r.status,
+      },
+    );
+  }
+  try {
+    data = JSON.parse(responseText);
+  } catch {
+    throw Object.assign(
+      new Error(
+        r.ok
+          ? "The server returned an invalid response. Please try again."
+          : `The server returned an invalid response (HTTP ${r.status}). Please try again.`,
+      ),
+      {
+        code: "INVALID_RESPONSE",
+        status: r.status,
+      },
+    );
+  }
   if (!r.ok)
-    throw Object.assign(new Error(data.error || "Request failed"), {
-      status: r.status,
-    });
+    throw Object.assign(
+      new Error(data?.error || `Request failed (HTTP ${r.status})`),
+      {
+        status: r.status,
+      },
+    );
   return data;
 }
