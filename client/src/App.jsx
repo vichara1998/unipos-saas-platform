@@ -44,14 +44,18 @@ import { Overview, POS } from "./components/overview-pos.jsx";
 import { Badge, Empty, Logo } from "./components/ui.jsx";
 
 function AdditionalModuleManagement({ moduleKey, feature }) {
-  const config = moduleManifest[moduleKey] || { label: moduleKey, page: moduleKey };
+  const config = moduleManifest[moduleKey] || {
+    label: moduleKey,
+    page: moduleKey,
+  };
   return (
     <section className="panel feature-section">
       <div className="panel-head">
         <div>
           <h3>{config.label}</h3>
           <p className="subtle">
-            {feature?.description || "This additional service is available for this business."}
+            {feature?.description ||
+              "This additional service is available for this business."}
           </p>
         </div>
         <ShieldCheck size={19} />
@@ -119,7 +123,12 @@ export function App() {
       clearInterval(timer);
       window.removeEventListener("pagehide", persist);
     };
-  }, [isAdmin, user?.id, user?.license_remaining_ms, user?.license_clock_started_at]);
+  }, [
+    isAdmin,
+    user?.id,
+    user?.license_remaining_ms,
+    user?.license_clock_started_at,
+  ]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("theme", theme);
@@ -381,11 +390,12 @@ export function App() {
             <div className="banner">
               <ShieldCheck size={20} />
               <span>
-                Approval received. Activate or renew your annual license to open
-                the POS.
+                {user.license_expiry
+                  ? "Your annual license has expired. Contact your administrator to renew it and restore POS access."
+                  : "Approval received. Contact your administrator to activate your annual license and open the POS."}
               </span>
               <button onClick={() => setPage("Account")}>
-                Manage license <ArrowRight size={16} />
+                View license details <ArrowRight size={16} />
               </button>
             </div>
           )}
@@ -427,8 +437,16 @@ export function App() {
             />
           ) : !active(user) ? (
             <Empty
-              title="Your workspace is ready"
-              text="Activate your annual license from Account settings to start selling."
+              title={
+                user.license_expiry
+                  ? "Your annual license has expired"
+                  : "Your workspace is ready"
+              }
+              text={
+                user.license_expiry
+                  ? "Contact your administrator to renew your annual license and resume selling. View your license details in Account settings."
+                  : "Contact your administrator to activate your annual license before you start selling."
+              }
             />
           ) : page === "Overview" ? (
             <Overview
@@ -462,12 +480,16 @@ export function App() {
                 setPage("Point of sale");
               }}
             />
-          ) : Object.keys(moduleManifest).some((moduleKey) => moduleManifest[moduleKey].page === page) ? (
+          ) : Object.keys(moduleManifest).some(
+              (moduleKey) => moduleManifest[moduleKey].page === page,
+            ) ? (
             (() => {
               const moduleKey = Object.keys(moduleManifest).find(
                 (key) => moduleManifest[key].page === page,
               );
-              const feature = features.find((item) => item.module_key === moduleKey);
+              const feature = features.find(
+                (item) => item.module_key === moduleKey,
+              );
               return (
                 <AdditionalModuleManagement
                   moduleKey={moduleKey}

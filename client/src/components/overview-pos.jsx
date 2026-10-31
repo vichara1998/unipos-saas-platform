@@ -475,11 +475,11 @@ export function POS({ user, products, promos, online, notify, done, table }) {
             </button>
             {!table && (
               <button
-                disabled={!online}
+                disabled
+                title="Card payments are not available yet. Please use cash."
                 className={method === "card" ? "active" : ""}
-                onClick={() => setMethod("card")}
               >
-                <CreditCard /> Card
+                <CreditCard /> Card (coming soon)
               </button>
             )}
           </div>
@@ -502,8 +502,7 @@ export function POS({ user, products, promos, online, notify, done, table }) {
             </>
           ) : (
             <p className="subtle">
-              Continue to Stripe's secure payment page. The order is marked paid
-              after server confirmation.
+              Card payments are not available yet. Please use cash.
             </p>
           )}
           <button

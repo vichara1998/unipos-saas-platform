@@ -1088,8 +1088,8 @@ export function createApp(db, options = {}) {
         );
       if (b.table_id && b.payment_method !== "cash")
         fail(409, "Dine-in table checkout currently supports cash only");
-      if (b.payment_method === "card" && !stripe)
-        fail(503, "Card payments require Stripe configuration");
+      if (b.payment_method === "card")
+        fail(409, "Card payments are not available yet. Please use cash.");
       const order = await transaction(db, async (c) => {
         // Serialize orders per tenant: safe idempotency and predictable stock changes.
         const current = (
@@ -1260,7 +1260,7 @@ export function createApp(db, options = {}) {
         if (!order) fail(404, "Order not found");
         if (order.status !== "pending")
           fail(409, "Only pending payments can be cancelled");
-        if (!stripe) fail(503, "Stripe configuration required");
+        if (!stripe) fail(503, "Card payment cancellation is unavailable. Please contact your administrator.");
         if (!order.checkout_session_id)
           fail(409, "Payment state must be reconciled by an administrator");
         const session = await stripe.checkout.sessions.retrieve(
@@ -1664,7 +1664,7 @@ export function createApp(db, options = {}) {
       if (order.status !== "pending" || order.payment_method !== "card")
         fail(409, "Only pending card payments can be reconciled");
       if (!stripe)
-        fail(503, "Stripe configuration required for reconciliation");
+        fail(503, "Card payment reconciliation is unavailable. Please contact your administrator.");
       if (!order.checkout_session_id)
         fail(409, "Order has no Stripe checkout session to reconcile");
       const session = await stripe.checkout.sessions.retrieve(

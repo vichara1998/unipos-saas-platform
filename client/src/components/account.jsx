@@ -1,6 +1,6 @@
 import React from "react";
 import { Tag, ArrowRight, Store } from "lucide-react";
-import { date, active, licenseRemaining } from "../utils.js";
+import { date, licenseRemaining, licenseRemainingMs } from "../utils.js";
 import { Badge, PageHead } from "./ui.jsx";
 
 export function Account({ user, notify }) {
@@ -20,7 +20,11 @@ export function Account({ user, notify }) {
             <dd>{user.currency}</dd>
             <dt>Account status</dt>
             <dd>
-              <Badge>{user.status}</Badge>
+              <Badge>
+                {user.status === "active" && licenseRemainingMs(user) === 0
+                  ? "License expired"
+                  : user.status}
+              </Badge>
             </dd>
             <dt>License expiry</dt>
             <dd>{date(user.license_expiry)}</dd>
@@ -31,13 +35,20 @@ export function Account({ user, notify }) {
           </dl>
           <button
             className="primary full"
-            onClick={() => notify("Annual license activation and renewal are not available in the app yet. Please contact your administrator for assistance.")}
+            onClick={() =>
+              notify(
+                "Annual license activation and renewal are not available in the app yet. Please contact your administrator for assistance.",
+              )
+            }
           >
-            {active(user) ? "Renew annual license" : "Activate annual license"}
+            {user.license_expiry
+              ? "Renew annual license"
+              : "Activate annual license"}
             <ArrowRight size={16} />
           </button>
           <p className="subtle">
-            Contact your administrator for help with annual license activation or renewal.
+            Contact your administrator for help with annual license activation
+            or renewal.
           </p>
         </section>
         <section className="panel">
@@ -79,7 +90,8 @@ export function Account({ user, notify }) {
             </div>
           ))}
           <p className="module-note">
-            Optional modules are planned and are not available for activation yet.
+            Optional modules are planned and are not available for activation
+            yet.
           </p>
         </section>
       </div>
