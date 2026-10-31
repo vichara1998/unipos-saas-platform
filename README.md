@@ -13,11 +13,10 @@ UniPOS SaaS Platform
   <img src="https://img.shields.io/badge/Node.js-22%2B-339933?style=for-the-badge&logo=nodedotjs" alt="Node.js" />
   <img src="https://img.shields.io/badge/Express-API-000000?style=for-the-badge&logo=express" alt="Express" />
   <img src="https://img.shields.io/badge/PostgreSQL-Database-4169E1?style=for-the-badge&logo=postgresql" alt="PostgreSQL" />
-  <img src="https://img.shields.io/badge/Stripe-Billing-635BFF?style=for-the-badge&logo=stripe" alt="Stripe" />
 </div>
 
 <p align="center">
-  <strong>Retail operations, POS workflows, billing, approvals, and multi-tenant SaaS orchestration in one platform.</strong>
+  <strong>Retail operations, POS workflows, approvals, and multi-tenant SaaS orchestration in one platform.</strong>
 </p>
 
 UniPOS is a full-stack SaaS point-of-sale and business management platform built for retail teams that need a polished admin experience, flexible product catalog workflows, and real-world operational controls.
@@ -29,7 +28,6 @@ UniPOS is a full-stack SaaS point-of-sale and business management platform built
 - Product catalog, promotions, carts, orders, and receipts
 - Business-specific product categories with add/remove controls
 - Inventory, pricing, and renewal logic
-- Stripe billing and webhook integration
 - Email lifecycle flows with local mail-outbox fallback
 - Embedded local demo mode for fast setup and testing
 - Production-ready frontend/backend structure with Docker-friendly Postgres support
@@ -64,7 +62,7 @@ For setup details, login recovery, PostgreSQL workflows, and production guidance
 
 ## Email delivery with Brevo
 
-UniPOS sends registration and account lifecycle messages, receipts for paid orders, and license-expiration reminders through SMTP. Businesses create and confirm their password after opening the activation link in the approval email. The local development server uses the SMTP settings from `.env` too; local mode only disables live payments. To send email using Brevo's free email service, create a Brevo account, verify a sender address or domain, then obtain the SMTP login and SMTP key from Brevo's SMTP settings (the SMTP key is not the API key).
+UniPOS sends registration and account lifecycle messages, order receipts, and license-expiration reminders through SMTP. Businesses create and confirm their password after opening the activation link in the approval email. The local development server uses the SMTP settings from `.env` too. To send email using Brevo's free email service, create a Brevo account, verify a sender address or domain, then obtain the SMTP login and SMTP key from Brevo's SMTP settings (the SMTP key is not the API key).
 
 Configure the backend environment:
 
@@ -76,9 +74,9 @@ SMTP_PASSWORD=your-brevo-smtp-key
 MAIL_FROM=UniPOS <no-reply@your-verified-domain.com>
 ```
 
-Replace the sample values with your Brevo credentials and verified sender. Port `587` is also supported; use `2525` if port `587` times out before the SMTP greeting. Keep credentials in the deployment's secret environment or `.env`; never commit them. Restart the backend after configuration. The mail worker polls the outbox every 15 seconds. Receipts can be emailed from a paid order's receipt view. License reminders are queued for the 30-, 7-, and 0-day expiry thresholds by `npm run reminders`; schedule that command once daily in production. After approval, admins can resend the password setup link for businesses that have not set a password yet.
+Replace the sample values with your Brevo credentials and verified sender. Port `587` is also supported; use `2525` if port `587` times out before the SMTP greeting. Keep credentials in the deployment's secret environment or `.env`; never commit them. Restart the backend after configuration. The mail worker polls the outbox every 15 seconds. License reminders are queued for the 30-, 7-, and 0-day expiry thresholds by `npm run reminders`; schedule that command once daily in production. After approval, admins can resend the password setup link for businesses that have not set a password yet.
 
-Administrators can temporarily suspend a business and reactivate it later, or permanently delete the account and its UniPOS records. Permanent deletion requires typing the business name and is blocked while a card payment is pending; external Stripe records and the audit log are retained.
+Administrators can temporarily suspend a business and reactivate it later, or permanently delete the account and its UniPOS records. Permanent deletion requires typing the business name; the audit log is retained.
 
 ## 🛠️ Common commands
 
