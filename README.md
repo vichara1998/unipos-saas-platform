@@ -62,6 +62,8 @@ For setup details, login recovery, PostgreSQL workflows, and production guidance
 
 ## Email delivery with Brevo
 
+Business users who forget their password can select **Forgot password?** on the sign-in page and enter their business email. Eligible accounts receive a one-time reset link that expires after one hour. After choosing and confirming a new password, sign in again; existing sessions are signed out. Reset emails use the SMTP configuration below.
+
 UniPOS sends registration and account lifecycle messages, order receipts, and license-expiration reminders through SMTP. Businesses create and confirm their password after opening the activation link in the approval email. The local development server uses the SMTP settings from `.env` too. To send email using Brevo's free email service, create a Brevo account, verify a sender address or domain, then obtain the SMTP login and SMTP key from Brevo's SMTP settings (the SMTP key is not the API key).
 
 Configure the backend environment:

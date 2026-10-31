@@ -295,13 +295,39 @@ export function createApp(db, options = {}) {
     }),
   );
   app.post(
+    "/api/auth/forgot-password",
+    loginLimit,
+    asyncRoute(async (req, res) => {
+      const body = z.object({ email }).parse(req.body);
+      await transaction(db, async (c) => {
+        const { rows } = await c.query(
+          "SELECT * FROM users WHERE email=$1 AND status IN ('approved','active') AND password_hash IS NOT NULL FOR UPDATE",
+          [body.email],
+        );
+        if (!rows[0]) return;
+        const token = await oneTimeToken(c, rows[0], "reset", 1);
+        await mail(
+          c,
+          rows[0].email,
+          "Reset your UniPOS password",
+          `<p>A password reset was requested for your account.</p><p><a href="${escapeHtml(url)}/?action=reset#${token}">Reset your password</a></p><p>This link expires in one hour and can only be used once. If you did not request this, you can ignore this email.</p>`,
+          "notification",
+        );
+      });
+      res.json({
+        message:
+          "If an eligible account exists for that email, a password reset link will be sent. Check your inbox and spam folder.",
+      });
+    }),
+  );
+  app.post(
     "/api/auth/password",
     loginLimit,
     asyncRoute(async (req, res) => {
       const b = z
         .object({
           token: z.string().regex(/^[a-f0-9]{64}$/),
-          purpose: z.literal("activate"),
+          purpose: z.enum(["activate", "reset"]),
           password,
           confirm_password: password,
         })
@@ -318,6 +344,7 @@ export function createApp(db, options = {}) {
           [ph, id],
         );
         if (!updated.rowCount) fail(403, "Account is not approved");
+        await c.query("DELETE FROM tokens WHERE user_id=$1", [id]);
         await c.query("DELETE FROM sessions WHERE subject_id=$1", [id]);
       });
       res.json({ message: "Password saved. You can now sign in." });
@@ -1260,7 +1287,11 @@ export function createApp(db, options = {}) {
         if (!order) fail(404, "Order not found");
         if (order.status !== "pending")
           fail(409, "Only pending payments can be cancelled");
-        if (!stripe) fail(503, "Card payment cancellation is unavailable. Please contact your administrator.");
+        if (!stripe)
+          fail(
+            503,
+            "Card payment cancellation is unavailable. Please contact your administrator.",
+          );
         if (!order.checkout_session_id)
           fail(409, "Payment state must be reconciled by an administrator");
         const session = await stripe.checkout.sessions.retrieve(
@@ -1664,7 +1695,10 @@ export function createApp(db, options = {}) {
       if (order.status !== "pending" || order.payment_method !== "card")
         fail(409, "Only pending card payments can be reconciled");
       if (!stripe)
-        fail(503, "Card payment reconciliation is unavailable. Please contact your administrator.");
+        fail(
+          503,
+          "Card payment reconciliation is unavailable. Please contact your administrator.",
+        );
       if (!order.checkout_session_id)
         fail(409, "Order has no Stripe checkout session to reconcile");
       const session = await stripe.checkout.sessions.retrieve(
