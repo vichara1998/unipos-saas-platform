@@ -21,12 +21,10 @@ const missingMailSettings = [
 if (
   process.env.NODE_ENV === "production" &&
   (!process.env.APP_URL?.startsWith("https://") ||
-    missingMailSettings.length > 0 ||
-    !process.env.STRIPE_SECRET_KEY ||
-    !process.env.STRIPE_WEBHOOK_SECRET)
+    missingMailSettings.length > 0)
 )
   throw new Error(
-    `Production requires HTTPS, complete SMTP, and Stripe configuration${
+    `Production requires HTTPS and complete SMTP configuration${
       missingMailSettings.length
         ? `. Missing SMTP settings: ${missingMailSettings.join(", ")}`
         : ""

@@ -1,21 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { Tag, ArrowRight, Store } from "lucide-react";
-import { money, date, active, licenseRemaining } from "../utils.js";
-import { api } from "../storage.js";
-import { Badge, Empty, Field, Metric, PageHead } from "./ui.jsx";
+import { date, active, licenseRemaining } from "../utils.js";
+import { Badge, PageHead } from "./ui.jsx";
 
 export function Account({ user, notify }) {
-  const [busy, setBusy] = useState(false);
-  async function buy(module) {
-    setBusy(true);
-    try {
-      const r = await api("/billing/checkout", { module });
-      location.href = r.url;
-    } catch (e) {
-      notify(e.message);
-      setBusy(false);
-    }
-  }
   return (
     <>
       <PageHead
@@ -43,14 +31,13 @@ export function Account({ user, notify }) {
           </dl>
           <button
             className="primary full"
-            disabled={busy}
-            onClick={() => buy("base")}
+            onClick={() => notify("Annual license activation and renewal are not available in the app yet. Please contact your administrator for assistance.")}
           >
             {active(user) ? "Renew annual license" : "Activate annual license"}
             <ArrowRight size={16} />
           </button>
           <p className="subtle">
-            Each successful payment grants 365 days from payment time.
+            Contact your administrator for help with annual license activation or renewal.
           </p>
         </section>
         <section className="panel">
@@ -88,53 +75,14 @@ export function Account({ user, notify }) {
                   <Badge>active</Badge>
                 )}
               </div>
-              <button
-                className="secondary"
-                disabled={busy}
-                onClick={() => buy(key)}
-              >
-                Purchase
-              </button>
+              <Badge>Coming soon</Badge>
             </div>
           ))}
           <p className="module-note">
-            Annual add-ons are billed separately. Downgrades do not create
-            refunds. Add-on billing is implemented; specialized module workflows
-            are not included in this MVP.
+            Optional modules are planned and are not available for activation yet.
           </p>
         </section>
       </div>
-      <section className="panel">
-        <div className="panel-head">
-          <h3>Payment history</h3>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Module</th>
-              <th>Paid</th>
-              <th>Expiry</th>
-              <th>Amount</th>
-            </tr>
-          </thead>
-          <tbody>
-            {user.payments?.map((p, i) => (
-              <tr key={i}>
-                <td>{p.module}</td>
-                <td>{date(p.paid_at)}</td>
-                <td>{date(p.expires_at)}</td>
-                <td>{money(p.amount, user.currency)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {!user.payments?.length && (
-          <Empty
-            title="No payments yet"
-            text="Your billing receipts will appear here."
-          />
-        )}
-      </section>
     </>
   );
 }

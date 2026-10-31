@@ -316,7 +316,7 @@ export function registerStripeBillingRoutes(
     "/api/billing/checkout",
     account,
     asyncRoute(async (req, res) => {
-      if (!stripe) fail(503, "Billing requires Stripe configuration");
+      if (!stripe) fail(503, "Annual license activation and renewal are not available in the app yet. Please contact your administrator for assistance.");
       const module = licenseModule.parse(req.body.module);
       if (module !== "base" && process.env.ENABLE_MODULE_BILLING !== "true")
         fail(

@@ -381,7 +381,7 @@ export function App() {
             <div className="banner">
               <ShieldCheck size={20} />
               <span>
-                Approval received. Renew or purchase your annual license to open
+                Approval received. Activate or renew your annual license to open
                 the POS.
               </span>
               <button onClick={() => setPage("Account")}>
