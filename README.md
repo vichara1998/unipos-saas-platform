@@ -107,6 +107,8 @@ npm run demo:reset
 
 ## Documentation
 
+- [Netlify deployment](./docs/NETLIFY.md)
+
 ## ✅ Notes
 
 - Do not commit your `.env` file.
