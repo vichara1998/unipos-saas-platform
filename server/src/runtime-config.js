@@ -1,3 +1,5 @@
+import { getAppUrl } from "./site-url.js";
+
 const smtpSettings = ["SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM"];
 
 export function validateRuntimeConfig() {
@@ -23,8 +25,7 @@ export function validateRuntimeConfig() {
   const missingMailSettings = smtpSettings.filter((key) => !process.env[key]);
   if (
     process.env.NODE_ENV === "production" &&
-    (!process.env.APP_URL?.startsWith("https://") ||
-      missingMailSettings.length > 0)
+    (!getAppUrl().startsWith("https://") || missingMailSettings.length > 0)
   )
     throw new Error(
       `Production requires HTTPS and complete SMTP configuration${

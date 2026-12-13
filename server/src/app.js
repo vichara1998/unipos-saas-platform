@@ -36,6 +36,7 @@ import {
   registerStripeBillingRoutes,
   registerStripeWebhook,
 } from "./routes/stripe.js";
+import { getAppUrl } from "./site-url.js";
 const asyncRoute = (fn) => (req, res, next) =>
   Promise.resolve(fn(req, res, next)).catch(next);
 async function ensureProductCategory(c, userId, name) {
@@ -53,7 +54,7 @@ async function ensureProductCategory(c, userId, name) {
 }
 export function createApp(db, options = {}) {
   const app = express(),
-    url = process.env.APP_URL || "http://localhost:5173";
+    url = getAppUrl();
   const stripe =
     options.stripe ||
     (process.env.STRIPE_SECRET_KEY
