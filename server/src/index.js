@@ -3,37 +3,8 @@ import { pool } from "./db.js";
 import express from "express";
 import { fileURLToPath } from "node:url";
 import { flushMail } from "./mail.js";
-for (const key of ["JWT_SECRET", "ADMIN_JWT_SECRET"])
-  if (
-    !process.env[key] ||
-    process.env[key].length < 48 ||
-    process.env[key].startsWith("replace-")
-  )
-    throw new Error(`Set a random ${key} of at least 48 characters`);
-if (process.env.JWT_SECRET === process.env.ADMIN_JWT_SECRET)
-  throw new Error("Business and admin JWT secrets must differ");
-const missingMailSettings = [
-  "SMTP_HOST",
-  "SMTP_USER",
-  "SMTP_PASSWORD",
-  "MAIL_FROM",
-].filter((key) => !process.env[key]);
-if (
-  process.env.NODE_ENV === "production" &&
-  (!process.env.APP_URL?.startsWith("https://") ||
-    missingMailSettings.length > 0)
-)
-  throw new Error(
-    `Production requires HTTPS and complete SMTP configuration${
-      missingMailSettings.length
-        ? `. Missing SMTP settings: ${missingMailSettings.join(", ")}`
-        : ""
-    }`,
-  );
-if (missingMailSettings.length)
-  console.warn(
-    `Email delivery disabled: configure ${missingMailSettings.join(", ")}. Emails will remain queued in mail_outbox.`,
-  );
+import { validateRuntimeConfig } from "./runtime-config.js";
+const { missingMailSettings } = validateRuntimeConfig();
 const app = createApp(pool);
 const dist = fileURLToPath(new URL("../../client/dist/", import.meta.url));
 app.use(express.static(dist));
